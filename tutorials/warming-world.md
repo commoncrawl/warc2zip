@@ -36,68 +36,18 @@ macOS, or Linux.
 
 ## Task 1: Prepare the files
 
-### Install warc2zip
+Choose one setup guide. Each guide covers its own installation and conversion steps,
+then brings you back here for the shared analysis.
 
-First, let's open a terminal in a folder of your choice.
+| Setup guide | Installation | Conversion |
+| --- | --- | --- |
+| [Python CLI](warming-world-python-cli.md) | Python package | Metadata first, selected content later. |
+| [Standalone CLI](warming-world-standalone-cli.md) | Executable, no Python required | Metadata first, selected content later. |
+| [Desktop app](warming-world-standalone-gui.md) | App, no Python required | All content and metadata at once. |
 
-We recommend using [uv](https://docs.astral.sh/uv/getting-started/installation/)
-to create and activate a Python environment. This keeps the installation separate
-from other Python tools:
-
-```sh
-uv venv --python 3.12 --seed && source .venv/bin/activate
-```
-
-> [!NOTE]
-> On Windows, use Command Prompt and replace `source .venv/bin/activate` with
-> `.venv\Scripts\activate.bat` in the command above.
-
-With the environment active, we can install warc2zip:
-
-```sh
-pip install warc2zip
-```
-
-### Download the archive
-
-Create a folder named `warming-tutorial` wherever you like, then switch to it
-in the same terminal. Run the remaining commands from that folder with the
-Python environment active.
-
-Download [Warming-2021-11-19.wacz](https://yorkspace.library.yorku.ca/bitstreams/1f3e2b0c-0713-430e-88de-44556e958f2d/download)
-into `warming-tutorial`. There is no need to unpack it, since warc2zip reads
-the WACZ directly.
-
-> [!TIP]
-> warc2zip also accepts a WACZ URL, but we'll use this archive twice: first for
-> metadata, then for a PDF selection. A local copy avoids a second download.
-
-### Optional: look inside the WACZ
-
-A WACZ is a ZIP container. To inspect its files, make a copy of the downloaded
-archive, change the copy's extension from `.wacz` to `.zip`, and extract it into
-`unpacked`. The WARC is at `unpacked/archive/data.warc.gz`. You can leave its
-`.gz` compression in place if you want to process it separately with warc2zip.
-
-### Prepare the metadata
-
-Before saving any documents, let's see what's in the archive. The
-`--metadata-only` option creates an inventory of the captures and tables of their
-headers, without writing the captured content files:
-
-```sh
-warc2zip Warming-2021-11-19.wacz --metadata-only --output metadata.zip
-```
-
-The command creates `metadata.zip` with the capture inventory and header tables,
-and `metadata_wacz.zip` with the WACZ's supporting files. We will use
-`metadata.zip` for the analysis.
-
-Extract `metadata.zip` into `metadata` and open the generated folder inside it.
-Copy `manifest.csv` into `warming-tutorial` for the analysis. Keep the other CSVs
-in the generated folder, whose name varies between runs.
-
-The metadata files contain:
+After preparation, `warming-tutorial` should contain the original archive and a
+copy of `manifest.csv`. Keep the other CSV files in the folder produced by your
+conversion. You will use these files below:
 
 | File | Contents |
 | --- | --- |
@@ -226,6 +176,15 @@ five response rows to save the documents.
 
 ## Task 4: Save the selected documents
 
+> [!NOTE]
+> The CSV selection and command below require either CLI version. The desktop app
+> cannot read `subset.csv`. If you used the app, the content is already converted.
+> Copy the five selected files from the generated folder inside `converted` into
+> `selected-pdfs`, keeping their original filenames. Then continue with
+> [Check the saved PDFs](#check-the-saved-pdfs).
+
+### Extract a CLI selection
+
 The `warc_record_offset` column identifies each capture's position in its WARC.
 All `source_uri` values here name `archive/data.warc.gz` inside the WACZ, so
 those offsets are enough to identify our five captures.
@@ -249,6 +208,10 @@ WACZ as input:
 ```sh
 warc2zip Warming-2021-11-19.wacz --select subset.csv --output pdfs.zip
 ```
+
+For the standalone executable, use `warc2zip.exe` on Windows or `./warc2zip` on
+macOS and Linux in place of `warc2zip`. The input file and options are the same
+for both CLI versions.
 
 The output should include:
 

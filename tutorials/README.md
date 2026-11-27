@@ -18,6 +18,9 @@ Along the way, it introduces the archive formats and explains how captures,
 headers, and saved files relate to each other. No prior knowledge of these
 formats is needed.
 
+You can choose a setup guide for the Python CLI, standalone CLI, or desktop app,
+then return to the shared walkthrough for the analysis.
+
 ## A few hours of the news crawl
 
 [Explore a few hours of CC-NEWS](news-crawl.md) after you're comfortable with the

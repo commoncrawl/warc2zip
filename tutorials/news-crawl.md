@@ -23,7 +23,10 @@ saved HTML.
 ### Set up warc2zip
 
 If you haven't installed warc2zip yet, the [installation instructions](../README.md#installation)
-cover the setup. Keep the Python environment active for the commands below.
+cover the setup. With the Python CLI, keep the Python environment active.
+With the standalone CLI, replace `warc2zip` in the commands below with
+`warc2zip.exe` on Windows or `./warc2zip` on macOS and Linux. The desktop app
+does not support the metadata-only and selection options used here.
 
 Create a folder named `news-tutorial` wherever you like and switch to it in the
 same terminal. We'll run all the commands from that folder.
