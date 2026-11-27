@@ -1,0 +1,9 @@
+.venv/
+build/
+dist/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# This build specification is maintained as source.
+!warc2zip.spec

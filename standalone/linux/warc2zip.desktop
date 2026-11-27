@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=warc2zip
+Comment=Convert WARC, ARC and WACZ files to ZIP archives
+Exec=warc2zip --desktop %F
+Terminal=false
+Categories=Utility;Archiving;
+MimeType=application/gzip;application/x-gzip;application/warc;application/wacz+zip;

@@ -1,0 +1,28 @@
+[project]
+name = "warc2zip-standalone"
+version = "1.0.0"
+description = "Standalone desktop and CLI builds for warc2zip"
+requires-python = ">=3.13"
+dependencies = [
+    "warc2zip",
+    "pyinstaller>=6.16,<7",
+    "tkinterdnd2>=0.4.3,<1",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff==0.14.3"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+warc2zip = { path = "..", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["checks"]
+python_files = ["check_*.py"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 120

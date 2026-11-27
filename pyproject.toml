@@ -38,6 +38,7 @@ target-version = "py310"
 line-length = 120
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 # The default `pytest` run is offline and self-contained (synthetic WARC/ARC fixtures, a local
 # stand-in for archive.org). The tests that download the README's real archives are opt-in:
 # `pytest -m integration` converts the first 20 captures of each (a separate CI job), and
