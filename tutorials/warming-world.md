@@ -144,6 +144,12 @@ and `header_name` is `content_type`.
 
 In that row, `header_value` is `application/pdf`, the content type reported by the server. The same filename in `manifest.csv` links this header to the document's original URL.
 
+The `filename` column also connects the document to its request headers in
+`request_http_headers.csv`. For `1000403.pdf`, `request_target` gives the path
+requested on the original website. Together, the request and response headers
+show what was requested and how the server replied, with the same filename
+linking both to the PDF.
+
 ## Task 3: Choose the documents
 
 Start with successfully captured PDFs. In `manifest.csv`, find the rows where
