@@ -11,10 +11,13 @@ import posixpath
 import random
 import re
 import secrets
+import shutil
 import sys
+import tempfile
 import time
 import zipfile
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -429,6 +432,12 @@ class CountingStream(io.IOBase):
 
     def read(self, size=-1):
         return self._read_with_retry(self._stream.read, size)
+
+    def readinto(self, buffer):
+        # BufferedReader uses readinto() to inspect the input signature with peek().
+        data = self.read(len(buffer))
+        buffer[:len(data)] = data
+        return len(data)
 
     def readline(self, size=-1):
         return self._read_with_retry(self._stream.readline, size)
@@ -904,6 +913,10 @@ def input_basename(input_file):
     zip name and the root directory. URIs are parsed and only the path's last segment kept;
     stdin has no name and is labelled "stdin".
     """
+    if input_file.startswith("zip://"):
+        # WACZ provenance uses fsspec's zip://member::container notation.
+        # Output names and WARC matching need the member's basename.
+        return posixpath.basename(input_file[6:].split("::", 1)[0])
     if input_file == "-":
         return "stdin"
     parsed = urlparse(input_file)
@@ -916,7 +929,7 @@ def input_basename(input_file):
 def default_output_path(input_file, partial=False, run_id=None):
     """Default zip path when --output is not given: {input_basename}_{hex}[_partial].zip.
 
-    The .warc.gz / .warc / .arc.gz / .arc suffix is stripped and .zip appended. The hex is the
+    The .warc.gz / .warc / .arc.gz / .arc / .wacz suffix is stripped and .zip appended. The hex is the
     run id (see new_run_id) — without it Common Crawl's `warc/`, `crawldiagnostics/` and
     `robotstxt/` files, which share a basename and differ only by directory, overwrite each
     other's zip. `_partial` follows the same rule as the root directory inside the zip (set iff
@@ -937,8 +950,8 @@ def extract_crawl_name(warc_filename):
     first, so .warc.gz is not left holding a stray ".warc".
     """
     name = posixpath.basename(warc_filename)
-    for ext in (".warc.gz", ".warc", ".arc.gz", ".arc"):
-        if name.endswith(ext):
+    for ext in (".warc.gz", ".warc", ".arc.gz", ".arc", ".wacz"):
+        if name.lower().endswith(ext):
             return name[: -len(ext)]
     return name
 
@@ -1095,9 +1108,99 @@ def write_sidecar_files(zip_file, root_dir, group):
 
 def main(input_file, output_path=None, dry_run=False, limit=None, output_format="flat", metadata_only=False,
          select=None, profile=None):
-    file_size = get_file_size(input_file)
-    # profile only makes sense for S3; other fsspec filesystems reject the kwarg
+    """Detect WACZ input, otherwise use the existing WARC/ARC converter."""
+    # Apply S3 credentials when opening the input, before dispatching WACZ members.
     open_kwargs = {"profile": profile} if profile and urlparse(input_file).scheme == "s3" else {}
+    with fsspec_open(input_file, "rb", default_fh=sys.stdin.buffer, **open_kwargs) as raw_stream:
+        file_size = getattr(raw_stream, "size", None) or get_file_size(input_file)
+        with io.BufferedReader(CountingStream(raw_stream, label=input_file)) as stream:
+            # Peek without consuming bytes, including for stdin or URLs without an extension.
+            is_wacz = (input_basename(input_file).lower().endswith(".wacz")
+                       or stream.peek(4)[:4] in (b"PK\x03\x04", b"PK\x05\x06"))
+            options = dict(dry_run=dry_run, limit=limit, output_format=output_format,
+                           metadata_only=metadata_only, select=select)
+            if is_wacz:
+                # Python's ZIP reader needs seeking to read the directory at the end.
+                # Buffer only WACZ input on disk, including stdin and remote downloads.
+                with tempfile.TemporaryFile() as container:
+                    shutil.copyfileobj(stream, container)
+                    if file_size is not None and container.tell() != file_size:
+                        raise OSError(f"Incomplete WACZ download: {input_file}")
+                    container.seek(0)
+                    with zipfile.ZipFile(container) as archive:
+                        return convert_wacz(archive, input_file, output_path, **options)
+            return convert_archive(input_file, output_path, _stream=stream, _file_size=file_size, **options)
+
+
+def suffixed_output_path(output_path, suffix):
+    """Give each WARC and the supporting WACZ files a separate output ZIP."""
+    path = Path(output_path)
+    return path.with_name(f"{path.stem}_{suffix}{path.suffix}")
+
+
+def convert_wacz(archive, input_file, output_path=None, *, dry_run=False, limit=None,
+                 output_format="flat", metadata_only=False, select=None):
+    """Convert each embedded WARC and preserve the remaining package files."""
+    run_id = new_run_id()
+    output_path = output_path or default_output_path(input_file, partial=limit is not None, run_id=run_id)
+    # Read a selection once, since its CSV may itself come from stdin.
+    selection = read_select_rows(select) if select else ([], 0)
+    selected_lines = set()
+    failures = selection[1]
+    warc_count = sum(not member.is_dir() and member.filename.lower().endswith((".warc", ".warc.gz"))
+                     for member in archive.infolist())
+    warc_index = 0
+    other_members = []
+    for member in archive.infolist():
+        if member.is_dir() or not member.filename.lower().endswith((".warc", ".warc.gz")):
+            other_members.append(member)
+            continue
+        # Identify this member in the CSVs. The open ZIP member supplies the actual bytes.
+        source_uri = f"zip://{member.filename}::{input_file}"
+        print(f"WACZ member {warc_index:03d}: {member.filename}")
+        with archive.open(member) as stream:
+            failures += convert_archive(
+                source_uri, (suffixed_output_path(output_path, f"{warc_index:03d}")
+                             if warc_count > 1 else output_path),
+                dry_run=dry_run, limit=limit, output_format=output_format,
+                metadata_only=metadata_only, select=select, _stream=stream,
+                _file_size=member.file_size, _selection=(selection[0], 0),
+                _allow_empty_select=True,
+                _selected_lines=selected_lines,
+                _run_id=run_id,
+            ) or 0
+        warc_index += 1
+    if dry_run:
+        print(f"[dry-run] WACZ: {warc_index} WARC file(s), {len(other_members)} non-WARC entry/entries")
+    else:
+        other_path = suffixed_output_path(output_path, "wacz")
+        with zipfile.ZipFile(other_path, "w") as output:
+            output.comment = archive.comment
+            for member in other_members:
+                # Keep paths, ZIP metadata, directories, duplicate names and binary contents.
+                # Never extract member names onto the local filesystem.
+                with archive.open(member) as source, output.open(member, "w", force_zip64=True) as target:
+                    shutil.copyfileobj(source, target)
+        print(f"Created {other_path}: {len(other_members)} non-WARC entry/entries")
+    if select:
+        # A member may select nothing. Report missing rows across the whole WACZ instead.
+        if not selected_lines:
+            print(f"warning: {select} selected nothing from {input_file}", file=sys.stderr)
+            failures = max(failures, 1)
+        if limit is None:
+            unmatched = sum(row.line not in selected_lines for row in selection[0])
+            if unmatched:
+                print(f"warning: {unmatched} row(s) of {select} match no capture in {input_file}", file=sys.stderr)
+                failures = max(failures, unmatched)
+    return failures
+
+
+def convert_archive(input_file, output_path=None, dry_run=False, limit=None, output_format="flat",
+                    metadata_only=False, select=None, *, _stream=None, _file_size=None,
+                    _selection=None, _allow_empty_select=False, _selected_lines=None, _run_id=None):
+    # Internal arguments let WACZ reuse this converter with an already open member,
+    # a shared selection, and one run ID. Direct WARC/ARC calls use the defaults.
+    file_size = _file_size if _stream is not None else get_file_size(input_file)
     partial = limit is not None
 
     if dry_run:
@@ -1114,7 +1217,10 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
         sample_mimes = set()
         limit_reached = False
 
-        with fsspec_open(input_file, "rb", default_fh=sys.stdin.buffer, **open_kwargs) as stream:
+        # The caller owns a WACZ member stream, so this scope must not close it.
+        with nullcontext(_stream) if _stream is not None else fsspec_open(
+            input_file, "rb", default_fh=sys.stdin.buffer
+        ) as stream:
             stream = CountingStream(stream, label=input_file)
             with tqdm(total=file_size, unit="B", unit_scale=True, desc="Scanning") as pbar:
                 for record in open_archive_iterator(stream):
@@ -1165,7 +1271,7 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
     # One run id for the zip name and the root directory, so the two can be matched on disk.
     # An explicit --output is used verbatim; the default shares the root directory's hex and
     # _partial rule.
-    run_id = new_run_id()
+    run_id = _run_id or new_run_id()
     if output_path is None:
         output_path = str(default_output_path(input_file, partial, run_id))
 
@@ -1173,14 +1279,18 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
     # whose response/revisit offset is not in the CSV is dropped whole — its request and metadata
     # records too, wherever they sit relative to it. `wanted` is resolved at the first capture,
     # once the warcinfo record has said what the input calls itself.
-    select_rows, select_skipped = read_select_rows(select) if select else ([], 0)
+    select_rows, select_skipped = _selection if _selection is not None else (
+        read_select_rows(select) if select else ([], 0)
+    )
     wanted = None  # {offset: SelectRow} still to be seen
     dropped_ids = set()  # record ids of dropped captures, and of the requests they name
 
     # response -> Record id  <-> metadata -
     with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as outer_zip:
         # Pass 1: Read WARC, write payloads immediately, buffer only headers
-        with fsspec_open(input_file, "rb", default_fh=sys.stdin.buffer, **open_kwargs) as raw_stream:
+        with nullcontext(_stream) if _stream is not None else fsspec_open(
+            input_file, "rb", default_fh=sys.stdin.buffer
+        ) as raw_stream:
             # fsspec HTTP/S3 handles expose the response size when the server provides one.
             # Count reads ourselves so an early EOF is not mistaken for a complete archive.
             # if we ever decide to add partial-range downloads, this needs to account for that
@@ -1232,6 +1342,8 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
                                   f"{record_id}, not {row.record_id}; skipped", file=sys.stderr)
                             select_skipped += 1
                             row = None
+                        if row is not None and _selected_lines is not None:
+                            _selected_lines.add(row.line)
                         if row is None:
                             record_types[rec_type] -= 1
                             dropped_ids.add(record_id)
@@ -1485,15 +1597,17 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
     if select:
         captures = record_types["response"] + record_types["revisit"]
         print(f"Selected {captures} of {len(select_rows) + select_skipped} row(s) from {select}")
+        if wanted is None and _allow_empty_select:
+            wanted = selected_offsets(select_rows, input_file, warc_filename)
         unmatched = len(select_rows) if wanted is None else len(wanted)
         if unmatched and not limit_reached:
             print(f"warning: {unmatched} row(s) of {select} match no capture in {input_file}", file=sys.stderr)
             select_skipped += unmatched
         if select_skipped:
             print(f"warning: {select_skipped} row(s) could not be selected (see warnings above)", file=sys.stderr)
-        elif not captures:
+        elif not captures and not _allow_empty_select:
             print(f"warning: {select} selected nothing from {input_file}", file=sys.stderr)
-        select_failures = select_skipped or int(not captures)
+        select_failures = select_skipped or int(not captures and not _allow_empty_select)
 
     return skipped + int(download_size_mismatch) + select_failures
 
@@ -1568,6 +1682,9 @@ def row_names_input(row, input_file, input_warc_filename):
     only the warcinfo. A row naming no file at all (a CSV cut down to the offset column) has
     nothing to compare and is accepted; the offset lookup and the record id check still guard it.
     """
+    if row.source_uri.startswith("zip://") and input_file.startswith("zip://"):
+        # Full member paths distinguish WARCs with the same basename inside one WACZ.
+        return row.source_uri[6:].split("::", 1)[0] == input_file[6:].split("::", 1)[0]
     claimed = {input_basename(row.source_uri), row.warc_filename} - {""}
     if not claimed:
         return True
@@ -1701,13 +1818,18 @@ def format_login_provider_error(input_file, profile, error=None):
 
 
 def cli():
-    parser = argparse.ArgumentParser(description="Convert a gzipped WARC file into a zip-of-zips archive.")
-    parser.add_argument("input_file", help="Path or URI of a .warc.gz file, or '-' for stdin")
+    parser = argparse.ArgumentParser(description="Convert WARC, ARC, and WACZ files into ZIP archives.")
+    parser.add_argument(
+        "input_file",
+        help="Path or URI of a WARC (.warc or .warc.gz), ARC (.arc or .arc.gz), or WACZ (.wacz) file. "
+        "Use '-' for stdin",
+    )
     parser.add_argument(
         "--output",
         default=None,
         help="Output zip path (default: {basename}_{hex}.zip in the current directory, with the same hex as the "
-        "root directory inside and _partial appended when --limit is set)",
+        "root directory inside and _partial appended when --limit is set). WACZ with multiple WARCs adds "
+        "_000, _001, etc. before the extension. Supporting WACZ files go into an additional _wacz ZIP.",
     )
 
     mode = parser.add_mutually_exclusive_group()

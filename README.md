@@ -69,7 +69,7 @@ warc2zip s3://commoncrawl/crawl-data/.../CC-MAIN-....warc.gz --profile myprofile
 
 | Flag                      | Description                                                                            | Default                                 |
 |---------------------------|----------------------------------------------------------------------------------------|-----------------------------------------|
-| `input_file`              | Path or URI to a `.warc.gz` file: local, `s3://`, `http(s)://` or `ia://<item>/<file>` (positional, required) |                                         |
+| `input_file`              | Path or URI to a WARC, ARC, or WACZ file (local, `s3://`, `http(s)://`, or `ia://<item>/<file>`). WARC and ARC can be gzip-compressed. Use `-` for stdin (positional, required) |                                         |
 | `--output`                | Path to the output zip file                                                            | `{basename}_{hex}.zip` in the current directory, same hex and `_partial` rule as the root directory inside |
 | `--dry-run`               | Print summary without creating output. The scan always stops after at most 10 capture records, so it never streams the whole file; a lower `--limit` is respected |                                         |
 | `--limit <N>`             | Limit to N capture records, with their full set of associated request/metadata records | No limit, all records are processed     |
@@ -135,6 +135,29 @@ warc2zip archive.warc.gz --metadata-only --output metadata.zip
 ```
 
 Every CSV, manifest, warcinfo file and sidecar is written exactly as it would be in a full run; only the payload files are omitted. Note this saves **output size, not transfer**: the WARC is still streamed from end to end, because counting and describing the records means reading them. `--limit` is the flag that shortens the read.
+
+### WACZ input
+
+A WACZ file packages one or more WARCs together with supporting files, such as page
+lists and indexes. Convert it directly without unpacking it first:
+
+```bash
+warc2zip collection.wacz --output result.zip
+```
+
+If the WACZ contains one WARC, the converted files go into `result.zip`. If it contains
+several WARCs, each gets its own ZIP, named `result_000.zip`, `result_001.zip`, and so on.
+Supporting files are saved unchanged in a separate `result_wacz.zip`.
+Without `--output`, warc2zip generates the output names automatically.
+
+The same options work as for WARC input. Use `--metadata-only` to extract metadata
+without the captured content. Use `--select` with a CSV selection from an earlier run
+on the same WACZ. Options such as `--limit` apply to each WARC inside the package.
+Supporting files are always kept in full. With `--dry-run`, no ZIP files are created.
+
+WACZ input can be local, remote, or passed through stdin. The entire package is saved
+to a temporary file before conversion, even with `--limit` or `--dry-run`. Allow enough
+disk space for the package and the output.
 
 ## Reading the run summary
 
