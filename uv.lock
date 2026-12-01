@@ -997,7 +997,7 @@ name = "warc2zip"
 version = "1.0.0"
 source = { editable = "." }
 dependencies = [
-    { name = "botocore", extra = ["crt"] },
+    { name = "botocore", extra = ["crt"], marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "fsspec", extra = ["http"] },
     { name = "tqdm" },
     { name = "warcio", extra = ["s3"] },
@@ -1011,7 +1011,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "botocore", extras = ["crt"] },
+    { name = "botocore", extras = ["crt"], marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "fsspec", extras = ["http"] },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.14.3" },

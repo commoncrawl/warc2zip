@@ -91,6 +91,8 @@ provider requires an additional dependency. You will need to pip install "botoco
 
 Since AWS [recommends `aws login` over long-term access keys](https://aws.amazon.com/blogs/security/simplified-developer-access-to-aws-with-aws-login/), warc2zip includes CRT so those profiles work out of the box. If you see the error above, your environment is missing `awscrt` — check that warc2zip is installed in the virtualenv you are actually running, then reinstall.
 
+**Windows on ARM64:** `awscrt` publishes no prebuilt wheel for this platform, so warc2zip does not install `botocore[crt]` there. Use access keys, SSO or environment credentials instead, or install `botocore[crt]` yourself if you have a C toolchain and CMake to build it.
+
 
 ### Small Examples
 

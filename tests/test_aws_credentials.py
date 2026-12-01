@@ -88,3 +88,11 @@ def test_non_login_missing_dependency_gets_the_generic_message():
     assert message.startswith("Error: this AWS operation requires awscrt.")
     assert "aws login" not in message and "Alternatively" not in message
     assert "botocore[crt]" in message
+
+
+def test_windows_arm64_message_explains_the_missing_wheel(monkeypatch):
+    monkeypatch.setattr(warc2zip, "is_windows_arm64", lambda: True)
+    message = format_login_provider_error(CC_INPUT, "cc", LOGIN_ERROR)
+    assert "no prebuilt wheel" in message
+    assert "should already be present" not in message
+    assert "Alternatively" in message  # other credential sources still listed

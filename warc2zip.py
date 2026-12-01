@@ -6,6 +6,7 @@ import io
 import json
 import mimetypes
 import os
+import platform
 import posixpath
 import random
 import re
@@ -1592,6 +1593,11 @@ def selected_offsets(rows, input_file, input_warc_filename):
     return wanted
 
 
+def is_windows_arm64():
+    """Mirrors the environment marker on botocore[crt] in pyproject.toml."""
+    return sys.platform == "win32" and platform.machine() == "ARM64"
+
+
 def format_login_provider_error(input_file, profile, error):
     """Explain a botocore MissingDependencyException, which for warc2zip almost always means awscrt.
 
@@ -1615,13 +1621,23 @@ def format_login_provider_error(input_file, profile, error):
     else:
         opening = "Error: this AWS operation requires awscrt."
 
-    lines = [
-        opening,
-        "",
-        "warc2zip depends on botocore[crt], so awscrt should already be present. This environment",
-        "is missing it. Check that warc2zip is installed into the virtualenv you are running,",
-        "then reinstall it (or `pip install \"botocore[crt]\"` directly).",
-    ]
+    if is_windows_arm64():
+        # pyproject.toml skips botocore[crt] here: awscrt publishes no win_arm64 wheel
+        lines = [
+            opening,
+            "",
+            "awscrt is not installed on Windows ARM64, where it has no prebuilt wheel. Building it",
+            "needs a C toolchain and CMake (`pip install \"botocore[crt]\"`); otherwise use another",
+            "credential source.",
+        ]
+    else:
+        lines = [
+            opening,
+            "",
+            "warc2zip depends on botocore[crt], so awscrt should already be present. This environment",
+            "is missing it. Check that warc2zip is installed into the virtualenv you are running,",
+            "then reinstall it (or `pip install \"botocore[crt]\"` directly).",
+        ]
 
     # Switching credential sources only helps when it was the login provider that needed CRT
     if is_login_failure:
