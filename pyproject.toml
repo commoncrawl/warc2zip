@@ -16,7 +16,7 @@ dependencies = [
     # without it those profiles fail outright. See Caveats in README.md.
     "botocore[crt]",
     "tqdm>=4.67.3",
-    "warcio[s3]>=1.8.1",  # this drags in s3 (boto3) for fsspec, too
+    "warcio[s3]>=1.8.1",  # pulls in s3fs -> aiobotocore -> botocore (no boto3) for fsspec
 ]
 
 [project.optional-dependencies]
