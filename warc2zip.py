@@ -1598,19 +1598,61 @@ def is_windows_arm64():
     return sys.platform == "win32" and platform.machine() == "ARM64"
 
 
-def format_login_provider_error(input_file, profile, error):
-    """Explain a botocore MissingDependencyException, which for warc2zip almost always means awscrt.
+# Profile keys whose credential providers botocore consults before the `aws login` one: a
+# profile carrying any of them never reaches the login provider, so it does not need awscrt.
+CREDENTIAL_KEYS_BEFORE_LOGIN = frozenset({"aws_access_key_id", "web_identity_token_file", "sso_session", "sso_start_url"})
+
+
+def login_profile_without_crt(input_file, profile):
+    """The `aws login` profile an s3:// run would use while awscrt is unavailable, else None.
+
+    Lets cli() stop with an explicit error before any output is written, instead of botocore
+    failing on the first S3 read. It follows botocore's credential chain only as far as needed to
+    avoid false alarms: environment keys win when no --profile is given, and web identity, SSO or
+    static keys in the profile are tried before the login provider. Anything this misses still
+    reaches the MissingDependencyException handler in cli().
+    """
+    if urlparse(input_file).scheme != "s3":
+        return None
+    try:
+        import botocore.session
+        from botocore.compat import EC  # exactly what the login provider checks for awscrt
+        from botocore.exceptions import BotoCoreError
+    except ImportError:
+        return None
+    if EC is not None:
+        return None
+    if profile is None and (
+        (os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"))
+        or os.environ.get("AWS_WEB_IDENTITY_TOKEN_FILE")
+    ):
+        return None
+
+    session = botocore.session.Session(profile=profile)
+    try:
+        config = session.get_scoped_config()
+    except BotoCoreError:  # unknown profile or unreadable config: the real run reports it
+        return None
+    if "login_session" not in config or CREDENTIAL_KEYS_BEFORE_LOGIN & config.keys():
+        return None
+    return profile or session.get_config_variable("profile") or "default"
+
+
+def format_login_provider_error(input_file, profile, error=None):
+    """Explain that awscrt is missing: botocore's MissingDependencyException, or the pre-flight check.
 
     `aws login` is a standard AWS credential provider, but Boto3/botocore is the one SDK that
     requires CRT for it (it signs the token refresh with an elliptic-curve key from awscrt).
-    warc2zip depends on botocore[crt], so reaching this means the environment is incomplete --
-    typically an install into the wrong virtualenv, or one predating that dependency.
+    warc2zip depends on botocore[crt] except on Windows ARM64, so elsewhere reaching this means
+    the environment is incomplete -- typically an install into the wrong virtualenv, or one
+    predating that dependency.
 
+    `error` is None when login_profile_without_crt() caught the problem before the run started.
     botocore raises MissingDependencyException from several places besides the login provider
     (checksums, sigv4a, endpoint rules), so only claim the login provider when the underlying
     message actually says so. Every case still points at the same fix: install botocore[crt].
     """
-    is_login_failure = "login" in str(error).lower()
+    is_login_failure = error is None or "login" in str(error).lower()
     profile_name = profile or os.environ.get("AWS_PROFILE") or "default"
 
     if is_login_failure:
@@ -1626,9 +1668,8 @@ def format_login_provider_error(input_file, profile, error):
         lines = [
             opening,
             "",
-            "awscrt is not installed on Windows ARM64, where it has no prebuilt wheel. Building it",
-            "needs a C toolchain and CMake (`pip install \"botocore[crt]\"`); otherwise use another",
-            "credential source.",
+            "warc2zip does not install awscrt on Windows ARM64, where it has no prebuilt wheel.",
+            "Building it needs a C toolchain and CMake: `pip install \"botocore[crt]\"`.",
         ]
     else:
         lines = [
@@ -1654,7 +1695,8 @@ def format_login_provider_error(input_file, profile, error):
         if parsed.scheme == "s3" and parsed.netloc == "commoncrawl":
             lines.append(f"  * fetch over HTTPS instead:                   https://data.commoncrawl.org{parsed.path}")
 
-    lines += ["", f"Underlying error: {error}"]
+    if error is not None:
+        lines += ["", f"Underlying error: {error}"]
     return "\n".join(lines)
 
 
@@ -1714,6 +1756,13 @@ def cli():
             parser.error("--dry-run does not apply to --select")
         if args.select == "-" and args.input_file == "-":
             parser.error("the WARC and the --select CSV cannot both be stdin")
+
+    # An `aws login` profile without awscrt (always the case on Windows ARM64) fails here, before
+    # main() creates any output, rather than on the first S3 read.
+    login_profile = login_profile_without_crt(args.input_file, args.profile)
+    if login_profile:
+        print(format_login_provider_error(args.input_file, login_profile), file=sys.stderr)
+        return 1
 
     # Default output naming lives in main() (see default_output_path).
     try:

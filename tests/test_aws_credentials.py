@@ -7,16 +7,45 @@ profile in play and the HTTPS mirror where one exists.
 
 import sys
 
+import botocore.compat
 import pytest
 from botocore.exceptions import LoginTokenLoadError, MissingDependencyException
 
 import warc2zip
-from warc2zip import cli, format_login_provider_error
+from warc2zip import cli, format_login_provider_error, login_profile_without_crt
 
 CC_INPUT = "s3://commoncrawl/crawl-data/CC-MAIN-2026-21/segments/1/warc/x.warc.gz"
 LOGIN_ERROR = MissingDependencyException(
     msg='Using the login credential provider requires an additional dependency. You will need to pip install "botocore[crt]"'
 )
+
+
+LOGIN_PROFILE = "login_session = arn:aws:iam::123456789012:user/someone\n"
+
+
+@pytest.fixture(autouse=True)
+def aws_config(monkeypatch, tmp_path):
+    """Point botocore at empty config files and clear AWS env vars; returns a writer for the config."""
+    config, credentials = tmp_path / "config", tmp_path / "credentials"
+    config.write_text("")
+    credentials.write_text("")
+    for var in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+                "AWS_WEB_IDENTITY_TOKEN_FILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
+
+    def write(config_text, credentials_text=""):
+        config.write_text(config_text)
+        credentials.write_text(credentials_text)
+
+    return write
+
+
+@pytest.fixture
+def no_crt(monkeypatch):
+    """awscrt unavailable, as on Windows ARM64: botocore's login provider checks compat.EC."""
+    monkeypatch.setattr(botocore.compat, "EC", None)
 
 
 def raising_main(error):
@@ -96,3 +125,55 @@ def test_windows_arm64_message_explains_the_missing_wheel(monkeypatch):
     assert "no prebuilt wheel" in message
     assert "should already be present" not in message
     assert "Alternatively" in message  # other credential sources still listed
+
+
+def test_precheck_stops_a_login_profile_before_any_output(monkeypatch, capsys, aws_config, no_crt):
+    aws_config("[profile cc-login]\n" + LOGIN_PROFILE)
+    monkeypatch.setattr(warc2zip, "main", raising_main(AssertionError("main() must not run")))
+    monkeypatch.setattr(sys, "argv", ["warc2zip", CC_INPUT, "--profile", "cc-login"])
+    assert cli() == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: AWS profile 'cc-login' uses the `aws login` credential provider")
+    assert "botocore[crt]" in err and "data.commoncrawl.org" in err
+    assert "Underlying error" not in err  # nothing failed yet: the check ran first
+
+
+def test_precheck_follows_aws_profile_and_default(monkeypatch, aws_config, no_crt):
+    aws_config("[default]\n" + LOGIN_PROFILE + "[profile other]\n" + LOGIN_PROFILE)
+    assert login_profile_without_crt(CC_INPUT, None) == "default"
+    monkeypatch.setenv("AWS_PROFILE", "other")
+    assert login_profile_without_crt(CC_INPUT, None) == "other"
+
+
+def test_precheck_passes_when_crt_is_installed(monkeypatch, aws_config):
+    aws_config("[default]\n" + LOGIN_PROFILE)
+    monkeypatch.setattr(botocore.compat, "EC", object())
+    assert login_profile_without_crt(CC_INPUT, None) is None
+
+
+@pytest.mark.parametrize(
+    "config, credentials",
+    [
+        ("[default]\nregion = us-east-1\n", ""),  # not an `aws login` profile
+        ("[default]\n" + LOGIN_PROFILE + "sso_session = corp\n", ""),  # SSO is tried first
+        ("[default]\n" + LOGIN_PROFILE, "[default]\naws_access_key_id = A\naws_secret_access_key = B\n"),
+    ],
+)
+def test_precheck_ignores_profiles_that_never_reach_login(aws_config, no_crt, config, credentials):
+    aws_config(config, credentials)
+    assert login_profile_without_crt(CC_INPUT, None) is None
+
+
+def test_precheck_ignores_non_s3_and_unknown_profiles(aws_config, no_crt):
+    aws_config("[default]\n" + LOGIN_PROFILE)
+    assert login_profile_without_crt("https://data.commoncrawl.org/x.warc.gz", None) is None
+    assert login_profile_without_crt(CC_INPUT, "missing") is None  # botocore reports it during the run
+
+
+def test_environment_keys_win_unless_profile_is_explicit(monkeypatch, aws_config, no_crt):
+    aws_config("[default]\n" + LOGIN_PROFILE + "[profile cc-login]\n" + LOGIN_PROFILE)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "A")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "B")
+    assert login_profile_without_crt(CC_INPUT, None) is None
+    # an explicit profile makes botocore drop the environment provider
+    assert login_profile_without_crt(CC_INPUT, "cc-login") == "cc-login"

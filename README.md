@@ -93,7 +93,7 @@ Since AWS [recommends `aws login` over long-term access keys](https://aws.amazon
 
 **Why here and not upstream:** S3 access goes `warcio[s3]` → `s3fs` → `aiobotocore` → `botocore`, and none of those libraries pull in `awscrt`. That is deliberate: AWS ships it as an optional extra of botocore because it is a large native library that also changes behaviour beyond authentication (SigV4a signing, extra checksum algorithms, and in boto3 the S3 transfer client). The usual Python practice is that libraries keep such extras optional and applications opt in, so warc2zip, an end-user CLI, declares it itself.
 
-**Windows on ARM64:** `awscrt` publishes no prebuilt wheel for this platform, so warc2zip does not install `botocore[crt]` there. Use access keys, SSO or environment credentials instead, or install `botocore[crt]` yourself if you have a C toolchain and CMake to build it.
+**Windows on ARM64:** `awscrt` publishes no prebuilt wheel for this platform, so warc2zip does not install `botocore[crt]` there. If the AWS profile in use is an `aws login` profile, warc2zip stops before writing anything, with an error that explains this. Use access keys, SSO or environment credentials instead, or install `botocore[crt]` yourself if you have a C toolchain and CMake to build it.
 
 
 ### Small Examples
