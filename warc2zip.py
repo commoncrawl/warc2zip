@@ -6,6 +6,7 @@ import io
 import json
 import mimetypes
 import os
+import platform
 import posixpath
 import random
 import re
@@ -261,6 +262,25 @@ def format_ia_permission_error(input_file, credentials=None):
             f"Underlying URL: {InternetArchiveFileSystem._strip_protocol(input_file)}",
         ]
     )
+
+
+# botocore only arrives transitively, via warcio[s3], and LoginTokenLoadError is newer than
+# MissingDependencyException -- import them separately so a botocore predating the `aws login`
+# provider still gets the MissingDependencyException handler rather than silently losing both.
+try:
+    from botocore.exceptions import MissingDependencyException
+except ImportError:
+
+    class MissingDependencyException(Exception):
+        """Placeholder so the handler in cli() stays valid when botocore is absent."""
+
+
+try:
+    from botocore.exceptions import LoginTokenLoadError
+except ImportError:
+
+    class LoginTokenLoadError(Exception):
+        """Placeholder so the handler in cli() stays valid when botocore is absent."""
 
 
 MIME_EXTENSION_OVERRIDES = {
@@ -1074,8 +1094,10 @@ def write_sidecar_files(zip_file, root_dir, group):
 
 
 def main(input_file, output_path=None, dry_run=False, limit=None, output_format="flat", metadata_only=False,
-         select=None):
+         select=None, profile=None):
     file_size = get_file_size(input_file)
+    # profile only makes sense for S3; other fsspec filesystems reject the kwarg
+    open_kwargs = {"profile": profile} if profile and urlparse(input_file).scheme == "s3" else {}
     partial = limit is not None
 
     if dry_run:
@@ -1092,7 +1114,7 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
         sample_mimes = set()
         limit_reached = False
 
-        with fsspec_open(input_file, "rb", default_fh=sys.stdin.buffer) as stream:
+        with fsspec_open(input_file, "rb", default_fh=sys.stdin.buffer, **open_kwargs) as stream:
             stream = CountingStream(stream, label=input_file)
             with tqdm(total=file_size, unit="B", unit_scale=True, desc="Scanning") as pbar:
                 for record in open_archive_iterator(stream):
@@ -1158,7 +1180,7 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
     # response -> Record id  <-> metadata -
     with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as outer_zip:
         # Pass 1: Read WARC, write payloads immediately, buffer only headers
-        with fsspec_open(input_file, "rb", default_fh=sys.stdin.buffer) as raw_stream:
+        with fsspec_open(input_file, "rb", default_fh=sys.stdin.buffer, **open_kwargs) as raw_stream:
             # fsspec HTTP/S3 handles expose the response size when the server provides one.
             # Count reads ourselves so an early EOF is not mistaken for a complete archive.
             # if we ever decide to add partial-range downloads, this needs to account for that
@@ -1571,6 +1593,113 @@ def selected_offsets(rows, input_file, input_warc_filename):
     return wanted
 
 
+def is_windows_arm64():
+    """Mirrors the environment marker on botocore[crt] in pyproject.toml."""
+    return sys.platform == "win32" and platform.machine() == "ARM64"
+
+
+# Profile keys whose credential providers botocore consults before the `aws login` one: a
+# profile carrying any of them never reaches the login provider, so it does not need awscrt.
+CREDENTIAL_KEYS_BEFORE_LOGIN = frozenset({"aws_access_key_id", "web_identity_token_file", "sso_session", "sso_start_url"})
+
+
+def login_profile_without_crt(input_file, profile):
+    """The `aws login` profile an s3:// run would use while awscrt is unavailable, else None.
+
+    Lets cli() stop with an explicit error before any output is written, instead of botocore
+    failing on the first S3 read. It follows botocore's credential chain only as far as needed to
+    avoid false alarms: environment keys win when no --profile is given, and web identity, SSO or
+    static keys in the profile are tried before the login provider. Anything this misses still
+    reaches the MissingDependencyException handler in cli().
+    """
+    if urlparse(input_file).scheme != "s3":
+        return None
+    try:
+        import botocore.session
+        from botocore.compat import EC  # exactly what the login provider checks for awscrt
+        from botocore.exceptions import BotoCoreError
+    except ImportError:
+        return None
+    if EC is not None:
+        return None
+    if profile is None and (
+        (os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"))
+        or os.environ.get("AWS_WEB_IDENTITY_TOKEN_FILE")
+    ):
+        return None
+
+    session = botocore.session.Session(profile=profile)
+    try:
+        config = session.get_scoped_config()
+    except BotoCoreError:  # unknown profile or unreadable config: the real run reports it
+        return None
+    if "login_session" not in config or CREDENTIAL_KEYS_BEFORE_LOGIN & config.keys():
+        return None
+    return profile or session.get_config_variable("profile") or "default"
+
+
+def format_login_provider_error(input_file, profile, error=None):
+    """Explain that awscrt is missing: botocore's MissingDependencyException, or the pre-flight check.
+
+    `aws login` is a standard AWS credential provider, but Boto3/botocore is the one SDK that
+    requires CRT for it (it signs the token refresh with an elliptic-curve key from awscrt).
+    warc2zip depends on botocore[crt] except on Windows ARM64, so elsewhere reaching this means
+    the environment is incomplete -- typically an install into the wrong virtualenv, or one
+    predating that dependency.
+
+    `error` is None when login_profile_without_crt() caught the problem before the run started.
+    botocore raises MissingDependencyException from several places besides the login provider
+    (checksums, sigv4a, endpoint rules), so only claim the login provider when the underlying
+    message actually says so. Every case still points at the same fix: install botocore[crt].
+    """
+    is_login_failure = error is None or "login" in str(error).lower()
+    profile_name = profile or os.environ.get("AWS_PROFILE") or "default"
+
+    if is_login_failure:
+        opening = (
+            f"Error: AWS profile '{profile_name}' uses the `aws login` credential provider, "
+            "which requires awscrt."
+        )
+    else:
+        opening = "Error: this AWS operation requires awscrt."
+
+    if is_windows_arm64():
+        # pyproject.toml skips botocore[crt] here: awscrt publishes no win_arm64 wheel
+        lines = [
+            opening,
+            "",
+            "warc2zip does not install awscrt on Windows ARM64, where it has no prebuilt wheel.",
+            "Building it needs a C toolchain and CMake: `pip install \"botocore[crt]\"`.",
+        ]
+    else:
+        lines = [
+            opening,
+            "",
+            "warc2zip depends on botocore[crt], so awscrt should already be present. This environment",
+            "is missing it. Check that warc2zip is installed into the virtualenv you are running,",
+            "then reinstall it (or `pip install \"botocore[crt]\"` directly).",
+        ]
+
+    # Switching credential sources only helps when it was the login provider that needed CRT
+    if is_login_failure:
+        lines += [
+            "",
+            "Alternatively, use a credential source that does not need CRT:",
+            "",
+            "  * a profile with SSO or access key / secret:  warc2zip <input> --profile <name>",
+            "  * environment credentials:                    export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...",
+        ]
+
+        # data.commoncrawl.org mirrors s3://commoncrawl over HTTPS, with no credentials at all
+        parsed = urlparse(input_file)
+        if parsed.scheme == "s3" and parsed.netloc == "commoncrawl":
+            lines.append(f"  * fetch over HTTPS instead:                   https://data.commoncrawl.org{parsed.path}")
+
+    if error is not None:
+        lines += ["", f"Underlying error: {error}"]
+    return "\n".join(lines)
+
+
 def cli():
     parser = argparse.ArgumentParser(description="Convert a gzipped WARC file into a zip-of-zips archive.")
     parser.add_argument("input_file", help="Path or URI of a .warc.gz file, or '-' for stdin")
@@ -1611,7 +1740,15 @@ def cli():
         help="Output format: 'flat' (counter-named files + global CSVs) or 'sidecar' (domain dirs + per-file "
         "metadata). Default: flat",
     )
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="AWS profile to use for S3 access (only valid for s3:// inputs)",
+    )
     args = parser.parse_args()
+
+    if args.profile and urlparse(args.input_file).scheme != "s3":
+        parser.error("--profile is only valid for s3:// inputs")
 
     # Flags that would be silently ignored are refused instead.
     if args.select:
@@ -1619,6 +1756,13 @@ def cli():
             parser.error("--dry-run does not apply to --select")
         if args.select == "-" and args.input_file == "-":
             parser.error("the WARC and the --select CSV cannot both be stdin")
+
+    # An `aws login` profile without awscrt (always the case on Windows ARM64) fails here, before
+    # main() creates any output, rather than on the first S3 read.
+    login_profile = login_profile_without_crt(args.input_file, args.profile)
+    if login_profile:
+        print(format_login_provider_error(args.input_file, login_profile), file=sys.stderr)
+        return 1
 
     # Default output naming lives in main() (see default_output_path).
     try:
@@ -1630,6 +1774,7 @@ def cli():
             output_format=args.format or "flat",
             metadata_only=args.metadata_only,
             select=args.select,
+            profile=args.profile,
         )
     except PermissionError as exc:
         # archive.org's 401/403 (see InternetArchiveFileSystem); other inputs keep the traceback.
@@ -1638,6 +1783,13 @@ def cli():
         print(format_ia_permission_error(args.input_file), file=sys.stderr)
         print(f"Underlying error: {exc!r}", file=sys.stderr)
         return 1
+    except MissingDependencyException as e:
+        print(format_login_provider_error(args.input_file, args.profile, e), file=sys.stderr)
+        sys.exit(1)
+    except LoginTokenLoadError as e:
+        # Expired or absent `aws login` session; botocore's message already says to reauthenticate
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
     return 1 if skipped else 0
 
