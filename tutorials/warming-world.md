@@ -2,31 +2,47 @@
 
 [All tutorials](README.md)
 
-[warc2zip](../README.md) converts web archives into ZIP files containing the captured
-content and CSV files with its metadata. This tutorial explores York University's
+A web archive can hold thousands of captures, but how do we find the documents
+inside it? [warc2zip](../README.md) turns the captured content and its metadata
+into ordinary files that we can examine without writing Python code.
+
+In this tutorial, we'll use York University's
 [Work in a Warming World (W3) website archive](https://yorkspace.library.yorku.ca/items/957eb908-4e4b-43aa-a667-65220f50e6c0),
-captured on November 19, 2021. The archive is about **78 MB**. We will examine its
-headers and find five documents about work and climate change.
+captured on November 19, 2021. The archive is about **78 MB**. Our goal is to find
+and save five PDFs about work and climate change, using the archive's metadata
+to understand what was captured.
 
 A WARC stores captured web content together with information such as its original
 URLs, capture dates, and HTTP headers. A WACZ packages WARCs and supporting files
-together. warc2zip reads both formats and makes their content and metadata
-accessible through ordinary files and spreadsheets.
+together. warc2zip reads the WARCs inside the WACZ and saves their content and
+metadata in a ZIP. The WACZ's supporting files go into a separate ZIP.
 
-You will learn to:
+```mermaid
+flowchart LR
+    archive["WACZ archive"] --> converter["warc2zip"]
+    converter --> captures["ZIP: captured files and CSV metadata"]
+    converter --> supporting["ZIP: supporting WACZ files"]
+```
 
-- Prepare the archive and extract its metadata.
-- Analyze the captures and their content types.
-- Choose a group of documents and save their content.
-- Examine the documents and their connections.
+We'll work through four steps:
+
+1. Set up warc2zip and extract the archive's metadata.
+2. Look at the captures and follow a document through the header tables.
+3. Find out which PDF captures contain stored content.
+4. Save the five documents and look at them in context.
 
 You can follow along with a spreadsheet program for the CSV values and a PDF
 reader for the documents. A text editor also works for viewing CSV files.
-No programming is required.
+No programming is required. The commands below run in a terminal on Windows,
+macOS, or Linux.
+
+Let's get started.
 
 ## Task 1: Prepare the files
 
 ### Install warc2zip
+
+First, we'll set up warc2zip so that we can read the archive.
 
 warc2zip is available on PyPI with `pip install warc2zip`. For the latest version
 (with WACZ support), clone this repository and install from its root folder as shown below.
@@ -35,7 +51,8 @@ Alternatively, download the sources as a ZIP from GitHub and extract them.
 To get started, open a terminal in the repository's root folder.
 
 We recommend using [uv](https://docs.astral.sh/uv/getting-started/installation/)
-to create and activate a Python environment:
+to create and activate a Python environment. This keeps the installation separate
+from other Python tools:
 
 ```sh
 uv venv --python 3.12 --seed && source .venv/bin/activate
@@ -70,8 +87,9 @@ archive, change the copy's extension from `.wacz` to `.zip`, and extract it into
 
 ### Prepare the metadata
 
-Run warc2zip with `--metadata-only` to extract the headers and a capture inventory
-without writing the content files:
+Before saving any documents, let's see what's in the archive. The
+`--metadata-only` option creates an inventory of the captures and tables of their
+headers, without writing the captured content files:
 
 ```sh
 warc2zip Warming-2021-11-19.wacz --metadata-only --output metadata.zip
@@ -83,7 +101,8 @@ and `metadata_wacz.zip` with the WACZ's supporting files. We will use
 
 Extract `metadata.zip` into `metadata`, then open the generated folder inside it.
 Its generated name differs between runs. Copy `manifest.csv` into `warming-tutorial`
-and keep the other CSV files in their generated metadata folder.
+so that it's easy to find, and keep the other CSV files in their generated folder.
+We'll use the inventory first, then look at the headers for one document.
 
 `--metadata-only` still reads the whole archive. The later selection step reads it again.
 
@@ -97,21 +116,25 @@ The metadata files contain:
 | `request_http_headers.csv` | HTTP request headers sent when the capture was made. |
 | `warcinfo.csv` | Information about the archive. |
 
-The header tables contain several rows per capture, so their row counts will be
-larger than the manifest's.
+The inventory has one row per capture. The header tables have one row per header,
+so a capture can appear on several rows. The `filename` column lets us follow the
+same capture across the tables.
 
 ## Task 2: Analyze the headers and inventory
 
 ### Open the inventory
 
-Open `manifest.csv` in a spreadsheet program or text editor. Its first row contains
-the column names. The remaining rows describe the captures. The CSV files use UTF-8
-text and commas to separate values.
+Let's open `manifest.csv` in a spreadsheet program or text editor. Its first row
+contains the column names, and each remaining row describes a response or revisit
+capture. The CSV files use UTF-8 text and commas to separate values.
+
+For now, we'll focus on `warc_type`, which tells us how a capture was stored, and
+`detected_mime_type`, which describes its content type.
 
 ### Count the captures
 
-A spreadsheet program can count how often each value in `warc_type` occurs.
-For this archive, the result is:
+What kinds of captures are in this archive? A spreadsheet program can count how
+often each value in `warc_type` occurs. For our example, the counts are:
 
 | Capture type | Count |
 | --- | ---: |
@@ -119,12 +142,16 @@ For this archive, the result is:
 | revisit | 3,980 |
 | **Total** | **5,119** |
 
-Most captures are revisits. A **response** records the server's reply, which may include a body. A **revisit** records another capture of content already stored earlier. Its `.revisit` filename is an identifier rather than a separate content file.
+Most captures are revisits. A **response** records the server's reply, which may
+include a body. A **revisit** records another capture of content already stored
+earlier. Its `.revisit` filename identifies the capture, but does not refer to a
+separate content file. We'll see why this matters when we choose the PDFs.
 
-These **5,119 manifest rows** describe captures. Counting the separate requests and archive information as well, the WARC contains **10,239 records** in total.
+The **5,119 manifest rows** describe the response and revisit captures. Adding
+the requests and archive information gives **10,239 records** in the WARC.
 
 Counting the values in `detected_mime_type` shows which content types were captured.
-Some of the results are:
+Here are some of the counts:
 
 | Content type | Captures, including revisits |
 | --- | ---: |
@@ -135,14 +162,21 @@ Some of the results are:
 | `text/html` | 307 |
 | `application/pdf` | 13 |
 
-The website's images, scripts, and styles account for much of the activity. The 13 PDF entries are a manageable starting point for exploring the documents.
+Images, scripts, and styles account for many of the captures. The **13 PDF
+captures** give us a small group to examine more closely.
 
-### Check a response header
+### Follow one capture through the tables
 
-In `response_http_headers.csv`, find the row where `filename` is `1000403.pdf`
-and `header_name` is `content_type`.
+Let's take one of those PDFs, `1000403.pdf`, and look at the information stored
+alongside it. In `response_http_headers.csv`, the row with that `filename` and
+`content_type` as its `header_name` looks like this:
 
-In that row, `header_value` is `application/pdf`, the content type reported by the server. The same filename in `manifest.csv` links this header to the document's original URL.
+| filename | header_name | header_value |
+| --- | --- | --- |
+| `1000403.pdf` | `content_type` | `application/pdf` |
+
+Here, `header_value` is the content type reported by the server. The same
+`filename` in `manifest.csv` connects this header to the document's original URL.
 
 The `filename` column also connects the document to its request headers in
 `request_http_headers.csv`. For `1000403.pdf`, `request_target` gives the path
@@ -150,27 +184,50 @@ requested on the original website. Together, the request and response headers
 show what was requested and how the server replied, with the same filename
 linking both to the PDF.
 
+```mermaid
+flowchart TD
+    capture["Capture: 1000403.pdf"] --> inventory["manifest.csv: original URL"]
+    capture --> request["Request headers: what was requested"]
+    capture --> response["Response headers: how the server replied"]
+```
+
 ## Task 3: Choose the documents
 
-Start with successfully captured PDFs. In `manifest.csv`, find the rows where
-`detected_mime_type` is `application/pdf` and `http_status_code` is `200`.
+Now that we can connect a capture to its metadata, let's choose the documents to
+save. In `manifest.csv`, the rows where `detected_mime_type` is `application/pdf`
+and `http_status_code` is `200` give us **13 PDF captures**.
 
-There are **13 rows**. Before saving the documents, compare `warc_type` and `payload_size`. Two entries for the English conference booklet illustrate the difference:
+Does that mean there are 13 PDFs to save? To find out, we can compare `warc_type`
+and `payload_size`. These two rows describe captures of the English conference
+booklet:
 
 | Filename | WARC type | HTTP status | Stored content bytes |
 | --- | --- | ---: | ---: |
 | `1000589.pdf` | response | 200 | 1,568,642 |
 | `1000590.revisit` | revisit | 200 | 0 |
 
-Both captures have status `200`, yet only one stores the PDF. **HTTP status describes the web response. WARC type describes how the capture was stored.** HTTP `200` can therefore appear on a revisit with no stored body.
+Both captures have status `200`, yet only the response stores the PDF body. The
+revisit points to an earlier capture of the same content:
 
-Look at `warc_refers_to_target_uri` and `warc_refers_to_date` on the revisit row. They point to the document URL and the earlier capture's `warc_date`. The zero-byte value does not mean the PDF was empty.
+```mermaid
+flowchart LR
+    revisit["Revisit: 1000590.revisit<br/>0 stored content bytes"] -->|"refers to"| original["Response: 1000589.pdf<br/>1,568,642 stored content bytes"]
+```
 
-In `response_warc_headers.csv`, find the row where `filename` is `1000590.revisit`
-and `header_name` is `warc_profile`. Its `header_value` ends in
-`identical-payload-digest`, meaning the captured content matched an earlier copy.
+**HTTP status describes the web response. WARC type describes how the capture was
+stored.** A successful HTTP response can therefore appear as a revisit with no
+stored body.
 
-To select the stored PDFs, we need all three values below:
+On the revisit row, `warc_refers_to_target_uri` and `warc_refers_to_date` identify
+the document URL and the earlier capture's date. The zero-byte value tells us that
+this revisit did not store another copy of the PDF.
+
+We can also see this in `response_warc_headers.csv`. For `1000590.revisit`, the
+`warc_profile` header has a value ending in `identical-payload-digest`. This tells
+us that the captured content matched an earlier copy.
+
+For our selection, we want the captures that store the PDFs themselves. These
+have all three values below:
 
 | Column | Value | Meaning |
 | --- | --- | --- |
@@ -183,13 +240,14 @@ represent additional stored PDFs.
 
 ## Task 4: Save the selected documents
 
-The `warc_record_offset` values identify where the five selected captures start in
-the WARC. A selection CSV can contain just this column, including its heading.
-This example contains one WARC, so the offsets identify the captures within it.
+We now have five captures to save. How do we tell warc2zip which ones they are?
+The `warc_record_offset` column gives each capture's starting position in the
+WARC. Because our example contains just one WARC, those positions are enough to
+identify the captures for a selection.
 
-Save the values as `subset.csv` in `warming-tutorial`. You can create the file in a
-text editor or save the relevant column from a spreadsheet program. It should contain
-only this heading and these five values, with the numbers unchanged:
+The five rows we chose have the offsets below. Save them as `subset.csv` in
+`warming-tutorial`, either with a text editor or from a spreadsheet program.
+Include the column heading and keep the numbers unchanged:
 
 ```
 warc_record_offset
@@ -200,15 +258,22 @@ warc_record_offset
 19534709
 ```
 
-Run warc2zip with `--select` and the same input used to create the metadata:
+Next, we can pass that selection to warc2zip with `--select`, using the same
+archive as before:
 
 ```sh
 warc2zip Warming-2021-11-19.wacz --select subset.csv --output pdfs.zip
 ```
 
-The output should include `Selected 5 of 5 row(s)`. Extract `pdfs.zip` into `pdfs`
-and open the generated folder inside it. With WACZ input, an additional
-`pdfs_wacz.zip` contains the supporting files. The selected PDFs are in `pdfs.zip`.
+The output should include:
+
+```text
+Selected 5 of 5 row(s)
+```
+
+warc2zip creates `pdfs.zip` with the selected PDFs and their metadata, plus
+`pdfs_wacz.zip` with the supporting WACZ files. Extract `pdfs.zip` into `pdfs` and
+open the generated folder inside it to see the documents.
 
 ### Check the saved PDFs
 
