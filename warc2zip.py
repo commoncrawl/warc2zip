@@ -1144,9 +1144,13 @@ def convert_wacz(archive, input_file, output_path=None, *, dry_run=False, limit=
     run_id = new_run_id()
     output_path = output_path or default_output_path(input_file, partial=limit is not None, run_id=run_id)
     # Read a selection once, since its CSV may itself come from stdin.
-    selection = read_select_rows(select) if select else ([], 0)
+    rows, failures = read_select_rows(select) if select else ([], 0)
+    # Ignore identical selections, keeping the first CSV line for warnings.
+    unique_rows = {}
+    for row in rows:
+        unique_rows.setdefault((row.offset, row.record_id, row.source_uri, row.warc_filename), row)
+    selection = (list(unique_rows.values()), failures)
     selected_lines = set()
-    failures = selection[1]
     warc_count = sum(not member.is_dir() and member.filename.lower().endswith((".warc", ".warc.gz"))
                      for member in archive.infolist())
     warc_index = 0

@@ -151,6 +151,22 @@ def test_select_distinguishes_members_with_shared_warc_filename(warc_path, tmp_p
     assert len(manifest(tmp_path / "selected_001.zip")) == 1
 
 
+def test_duplicate_selection_rows_select_once(warc_path, tmp_path, capsys):
+    source = make_wacz(tmp_path / "input.wacz", warc_path)
+    assert main(str(source), str(tmp_path / "full.zip")) == 0
+    rows = manifest(tmp_path / "full_001.zip")[:1]
+    selection = tmp_path / "select.csv"
+    with selection.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows + rows)
+    capsys.readouterr()
+    assert main(str(source), str(tmp_path / "selected.zip"), select=str(selection)) == 0
+    assert "match no capture" not in capsys.readouterr().err
+    assert manifest(tmp_path / "selected_000.zip") == []
+    assert len(manifest(tmp_path / "selected_001.zip")) == 1
+
+
 def test_select_missing_member_reports_failure(warc_path, tmp_path, capsys):
     source = make_wacz(tmp_path / "input.wacz", warc_path, 1)
     selection = tmp_path / "select.csv"
