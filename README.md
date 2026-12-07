@@ -34,6 +34,12 @@ For development, install in editable mode with the linter:
 pip install -e ".[dev]"
 ```
 
+## Tutorials
+
+The [tutorials](tutorials/README.md) provide worked examples using web archives.
+Start with [Work in a Warming World](tutorials/warming-world.md) to examine capture
+metadata and save five PDFs about work and climate change.
+
 ## Usage
 
 ```bash
