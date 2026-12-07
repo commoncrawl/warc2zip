@@ -26,6 +26,14 @@ pip install .
 
 By default, pip will install remote access tools, namely `fsspec` configured to talk to https, s3, and Internet Archive (`ia://`) remote files.
 
+`botocore[crt]` is also installed, so AWS `aws login` profiles work out of the box (see [Caveats](#caveats)).
+
+For development, install in editable mode with the linter:
+
+```bash
+pip install -e ".[dev]"
+```
+
 ## Usage
 
 ```bash
@@ -49,6 +57,12 @@ of those it tried.
 
 **Note**: Please use s3 inside of AWS and https outside.
 
+S3 access uses your local AWS configuration. Access key/secret, SSO, environment credentials, and `aws login` profiles all work (see [Caveats](#caveats) for why `botocore[crt]` is bundled). To pick a specific profile from your AWS config, pass `--profile <name>`:
+
+```bash
+warc2zip s3://commoncrawl/crawl-data/.../CC-MAIN-....warc.gz --profile myprofile
+```
+
 **Note**: `s3://commoncrawl` does **not** allow anonymous access — requests must be signed with credentials from any AWS account. To fetch Common Crawl data without an AWS account, use the HTTPS endpoint (`https://data.commoncrawl.org/...`) instead.
 
 ### Options
@@ -60,8 +74,27 @@ of those it tried.
 | `--dry-run`               | Print summary without creating output. The scan always stops after at most 10 capture records, so it never streams the whole file; a lower `--limit` is respected |                                         |
 | `--limit <N>`             | Limit to N capture records, with their full set of associated request/metadata records | No limit, all records are processed     |
 | `--format {flat,sidecar}` | Output format (see [Output Formats](#output-formats) below)                            | `flat`                                  |
+| `--profile <name>`        | AWS profile for S3 access (s3:// inputs only)                                          | Default AWS credential chain            |
 | `--metadata-only`         | Write every CSV, manifest and sidecar but no payload files                             | Off, payloads are written               |
 | `--select <csv>`          | Convert only the captures listed in a `manifest.csv` from an earlier run on the same WARC (see [Building and downloading a subset](#building-and-downloading-a-subset)) | Off, every capture is converted |
+
+### Caveats
+
+#### Why `botocore[crt]` is a dependency
+
+warc2zip depends on `botocore[crt]`, which pulls in `awscrt`. This is needed for the [`aws login` credential provider](https://docs.aws.amazon.com/sdkref/latest/guide/feature-login-credentials.html) — profiles carrying a `login_session` key in `~/.aws/config`. Without it, those profiles fail with:
+
+```
+botocore.exceptions.MissingDependencyException: Missing Dependency: Using the login credential
+provider requires an additional dependency. You will need to pip install "botocore[crt]" ...
+```
+
+Since AWS [recommends `aws login` over long-term access keys](https://aws.amazon.com/blogs/security/simplified-developer-access-to-aws-with-aws-login/), warc2zip includes CRT so those profiles work out of the box. If you see the error above, your environment is missing `awscrt` — check that warc2zip is installed in the virtualenv you are actually running, then reinstall.
+
+**Why here and not upstream:** S3 access goes `warcio[s3]` → `s3fs` → `aiobotocore` → `botocore`, and none of those libraries pull in `awscrt`. That is deliberate: AWS ships it as an optional extra of botocore because it is a large native library that also changes behaviour beyond authentication (SigV4a signing, extra checksum algorithms, and in boto3 the S3 transfer client). The usual Python practice is that libraries keep such extras optional and applications opt in, so warc2zip, an end-user CLI, declares it itself.
+
+**Windows on ARM64:** `awscrt` publishes no prebuilt wheel for this platform, so warc2zip does not install `botocore[crt]` there. If the AWS profile in use is an `aws login` profile, warc2zip stops before writing anything, with an error that explains this. Use access keys, SSO or environment credentials instead, or install `botocore[crt]` yourself if you have a C toolchain and CMake to build it.
+
 
 ### Small Examples
 
