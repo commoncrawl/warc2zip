@@ -17,6 +17,8 @@ Metadata (both WARC and http) from the request, response, and metadata records a
 
 ## Installation
 
+### Python CLI
+
 > [!TIP]
 > We recommend you to use a virtual environment (e.g. `uv` or `conda`) to avoid conflicts with other Python packages.
 
@@ -33,6 +35,25 @@ For development, install in editable mode with the linter:
 ```bash
 pip install -e ".[dev]"
 ```
+
+### Standalone CLI and desktop app
+
+As an alternative to the Python installation above, use the
+[standalone downloads](standalone/bin/README.md) for Windows, macOS, or Linux.
+No Python installation is required.
+
+The **standalone CLI** supports the command-line options described below.
+
+For the **desktop app**, open the application and drop WARC, ARC, or WACZ files
+into its window to convert them. You can also open files directly:
+
+- **Windows:** Drop files onto `warc2zip.exe` or choose it through **Open with**.
+- **macOS:** Drop files onto the extracted `warc2zip.app` icon or choose the app
+  through Finder's **Open With**.
+- **Linux:** Run `./warc2zip --desktop "archive.warc.gz"`. Opening files directly
+  with the executable depends on the file manager and its configuration.
+
+See the [standalone guide](standalone/README.md) for details and a screenshot.
 
 ## Tutorials
 

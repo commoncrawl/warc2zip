@@ -1,0 +1,71 @@
+name: Standalone binaries
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  binary:
+    defaults:
+      run:
+        working-directory: standalone
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: ${{ matrix.python-version || '3.13' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+          - os: windows-11-arm
+            target: windows-arm64
+            # tkinterdnd2's Windows ARM64 library requires Tcl/Tk 9.
+            # Windows Python 3.14.7+ bundles Tcl/Tk 9; Python 3.13 bundles 8.6.
+            python-version: "3.14.10"
+          - os: macos-15-intel
+            target: macos-x64
+          - os: macos-15
+            target: macos-arm64
+          # Build against an explicit glibc baseline, rather than ubuntu-latest.
+          - os: ubuntu-22.04
+            target: linux-x64
+          - os: ubuntu-22.04-arm
+            target: linux-arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.UV_PYTHON }}
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Install Linux Tk
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Check Tcl/Tk availability
+        run: >-
+          uv run --no-sync python -c "import os, sys, tkinter;
+          print(sys.version);
+          print('Tcl/Tk', tkinter.Tcl().call('info', 'patchlevel'));
+          assert sys.platform != 'win32' or os.environ.get('PROCESSOR_ARCHITECTURE', '').upper() != 'ARM64'
+          or tkinter.TclVersion >= 9, 'Windows ARM64 requires Tcl/Tk 9. Use Windows Python 3.14.7 or newer.'"
+      - name: Build standalone applications
+        if: runner.os != 'Linux'
+        run: uv run --no-sync python build.py
+      - name: Build and test desktop under Xvfb
+        if: runner.os == 'Linux'
+        run: xvfb-run -a uv run --no-sync python build.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.target }}
+          compression-level: 0
+          path: |
+            standalone/dist/${{ matrix.target }}/warc2zip.exe
+            standalone/dist/${{ matrix.target }}/warc2zip
+            standalone/dist/${{ matrix.target }}/warc2zip.app.tar.gz
+          if-no-files-found: error

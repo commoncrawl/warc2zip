@@ -105,7 +105,7 @@ import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 
 class _IAHandler(BaseHTTPRequestHandler):
@@ -115,7 +115,7 @@ class _IAHandler(BaseHTTPRequestHandler):
         pass
 
     def _serve(self, send_body):
-        path = urlsplit(self.path).path
+        path = unquote(urlsplit(self.path).path)
         self.state.hits.append(SimpleNamespace(path=path, headers=dict(self.headers)))
         if path.startswith("/download/"):
             self.send_response(302)
