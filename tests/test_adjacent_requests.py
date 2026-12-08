@@ -21,12 +21,10 @@ def write_archive(path, *, software="OtherWriter 1.0",
             date = "2025-11-01T00:45:49Z"
             request_headers = {
                 "WARC-Record-ID": f"<urn:uuid:request-{index}>", "WARC-Target-URI": uri,
-                "WARC-Date": date, "WARC-IP-Address": "192.0.2.1",
+                "WARC-Date": "2025-11-01T00:45:48Z", "WARC-IP-Address": "192.0.2.1",
             }
             response_headers = {"WARC-Record-ID": f"<urn:uuid:response-{index}>", "WARC-Date": date}
-            if mismatch == "date":
-                request_headers["WARC-Date"] = "2025-11-01T00:45:48Z"
-            elif mismatch == "uri":
+            if mismatch == "uri":
                 request_headers["WARC-Target-URI"] = "https://example.com/other"
             elif mismatch == "request_link":
                 request_headers["WARC-Concurrent-To"] = "<urn:uuid:other-response>"
@@ -88,7 +86,7 @@ def test_adjacent_pairs(tmp_path, capsys, software, output_format, mode):
 
 
 @pytest.mark.parametrize("options", [
-    {"mismatch": "date"}, {"mismatch": "uri"}, {"mismatch": "request_link"},
+    {"mismatch": "uri"}, {"mismatch": "request_link"},
     {"mismatch": "response_link"}, {"mismatch": "separated"}, {"request_first": False},
 ])
 def test_other_layouts_are_not_inferred(tmp_path, capsys, options):

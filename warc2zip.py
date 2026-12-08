@@ -1244,14 +1244,12 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
                     if rec_type == "revisit":
                         explicit_request_ids.add(record.rec_headers.get_header("WARC-Refers-To"))
                     # Some writers omit record links but store a request directly before
-                    # its response. Require the exact URL and timestamp, not just the URL.
+                    # its response. Require the same URL and no explicit links.
                     if (rec_type == "response" and adjacent_request
                             and not record.rec_headers.get_header("WARC-Concurrent-To")):
-                        request_id, request_uri, request_date, capture_ids = adjacent_request
+                        request_id, request_uri, capture_ids = adjacent_request
                         target_uri = record.rec_headers.get_header("WARC-Target-URI")
-                        capture_date = record.rec_headers.get_header("WARC-Date")
-                        if (not capture_ids and request_id and target_uri and capture_date
-                                and target_uri == request_uri and capture_date == request_date):
+                        if not capture_ids and request_id and target_uri and target_uri == request_uri:
                             adjacent_requests[record_id] = request_id
                     if select:
                         if wanted is None:
@@ -1357,7 +1355,7 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
                     pending_requests.setdefault(request_record_id, []).append(req_entry)
                     previous_request = (
                         request_record_id, record.rec_headers.get_header("WARC-Target-URI"),
-                        record.rec_headers.get_header("WARC-Date"), capture_ids,
+                        capture_ids,
                     )
 
                 elif rec_type == "metadata":
