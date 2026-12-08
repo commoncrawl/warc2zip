@@ -1176,6 +1176,9 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
     select_rows, select_skipped = read_select_rows(select) if select else ([], 0)
     wanted = None  # {offset: SelectRow} still to be seen
     dropped_ids = set()  # record ids of dropped captures, and of the requests they name
+    previous_request = None
+    adjacent_requests = {}
+    explicit_request_ids = set()
 
     # response -> Record id  <-> metadata -
     with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as outer_zip:
@@ -1193,8 +1196,18 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
             for record in record_iter:
                 rec_type = record.rec_type
 
-                if limit_reached and rec_type in ("response", "revisit"):
-                    break
+                adjacent_request = previous_request
+                previous_request = None
+                if limit_reached:
+                    if rec_type in ("response", "revisit"):
+                        break
+                    # An unlinked request after the last adjacent pair belongs to the next
+                    # capture. Keep draining explicitly linked requests and metadata.
+                    if (rec_type == "request" and adjacent_requests
+                            and not record.rec_headers.get_header("WARC-Concurrent-To")
+                            and not any(record.rec_headers.get_header("WARC-Record-ID") in
+                                        (g.concurrent_to, g.refers_to_record_id) for g in groups.values())):
+                        break
                 # Counted after the --limit break so the unconsumed next capture stays out,
                 # and before the warcinfo `continue` so every record read is in the table.
                 record_types[rec_type] += 1
@@ -1221,8 +1234,23 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
                     root_dir = build_root_dir_name(fallback_crawl_name, partial, run_id)
 
                 if rec_type in ("response", "revisit"):
+                    # Number every capture in source order, including those not selected.
+                    # This keeps filenames stable between full and subset conversions.
+                    capture_number = counter
+                    counter += 1
                     payload = record.content_stream().read()
                     record_id = record.rec_headers.get_header("WARC-Record-ID")
+                    explicit_request_ids.add(record.rec_headers.get_header("WARC-Concurrent-To"))
+                    if rec_type == "revisit":
+                        explicit_request_ids.add(record.rec_headers.get_header("WARC-Refers-To"))
+                    # Some writers omit record links but store a request directly before
+                    # its response. Require the same URL and no explicit links.
+                    if (rec_type == "response" and adjacent_request
+                            and not record.rec_headers.get_header("WARC-Concurrent-To")):
+                        request_id, request_uri, capture_ids = adjacent_request
+                        target_uri = record.rec_headers.get_header("WARC-Target-URI")
+                        if not capture_ids and request_id and target_uri and target_uri == request_uri:
+                            adjacent_requests[record_id] = request_id
                     if select:
                         if wanted is None:
                             wanted = selected_offsets(select_rows, input_file, warc_filename)
@@ -1263,10 +1291,10 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
                     if rec_type == "revisit":
                         # Synthetic key for the CSVs; no such file is ever written to the zip,
                         # and the name itself says why (a revisit has no body of its own).
-                        payload_filename = f"{counter}.revisit"
+                        payload_filename = f"{capture_number}.revisit"
                     else:
                         ext = choose_extension(group.response_mime_type, target_uri or "")
-                        payload_filename = f"{counter}{ext}"
+                        payload_filename = f"{capture_number}{ext}"
 
                     # Extract domain for sidecar format directory grouping
                     domain = urlparse(target_uri).netloc if target_uri else "unknown"
@@ -1295,17 +1323,24 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
                     group.response_length = record_iter.get_record_length()
                     group.response_order = order_counter
                     order_counter += 1
-                    counter += 1
                     if limit is not None and record_types["response"] + record_types["revisit"] >= limit:
                         limit_reached = True
 
                 elif rec_type == "request":
                     body = record.content_stream().read()
                     request_record_id = record.rec_headers.get_header("WARC-Record-ID")
-                    if request_record_id in dropped_ids:  # its capture was not selected
+                    capture_ids = tuple(
+                        value for name, value in record.rec_headers.headers if name.lower() == "warc-concurrent-to"
+                    )
+                    if capture_ids:
+                        explicit_request_ids.add(request_record_id)
+                    if request_record_id in dropped_ids or (
+                        capture_ids and all(record_id in dropped_ids for record_id in capture_ids)
+                    ):  # its capture was not selected
                         record_types[rec_type] -= 1
                         continue
                     req_entry = {
+                        "capture_ids": capture_ids,
                         "warc_headers": archive_header_pairs(record),
                         "http_headers": list(record.http_headers.headers) if record.http_headers else [],
                         # warcio's parser splits a request line as protocol="GET",
@@ -1318,6 +1353,10 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
                         "length": record_iter.get_record_length(),
                     }
                     pending_requests.setdefault(request_record_id, []).append(req_entry)
+                    previous_request = (
+                        request_record_id, record.rec_headers.get_header("WARC-Target-URI"),
+                        capture_ids,
+                    )
 
                 elif rec_type == "metadata":
                     body = record.content_stream().read()
@@ -1350,16 +1389,43 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
                     file=sys.stderr,
                 )
 
-        # Link pending requests to their capture groups. A response names its request in
-        # WARC-Concurrent-To; a CC revisit names it in WARC-Refers-To instead, so both are
-        # tried (only ids that actually belong to a request record can match).
+        # Archives can put WARC-Concurrent-To on either the request or the response.
+        # Build the reverse lookup after reading so record order does not matter.
+        requests_by_capture = {}
+        for request_id, entries in list(pending_requests.items()):
+            retained = []
+            for req in entries:
+                capture_ids = req["capture_ids"]
+                if capture_ids and all(record_id in dropped_ids for record_id in capture_ids):
+                    record_types["request"] -= 1
+                    continue
+                retained.append(req)
+                for capture_id in capture_ids:
+                    requests_by_capture.setdefault(capture_id, []).append(request_id)
+            pending_requests[request_id] = retained
+
+        # Explicit links take priority even when their response appears later. Remove
+        # inferred requests for unselected captures only after all links are known.
+        for capture_id, request_id in adjacent_requests.items():
+            if capture_id in dropped_ids and request_id not in explicit_request_ids:
+                record_types["request"] -= len(pending_requests.pop(request_id, []))
+
         linked_request_ids = set()
-        for group in groups.values():
-            request_id = next(
-                (rid for rid in (group.concurrent_to, group.refers_to_record_id) if rid and rid in pending_requests),
-                None,
+        for capture_id, group in groups.items():
+            if not group.payload_filename:
+                continue
+            adjacent_request_id = adjacent_requests.get(capture_id)
+            if adjacent_request_id in explicit_request_ids:
+                adjacent_request_id = None
+            # CC revisits can name their request through WARC-Refers-To.
+            # Only IDs belonging to actual request records are candidates.
+            candidates = (
+                group.concurrent_to, group.refers_to_record_id, *requests_by_capture.get(capture_id, ()),
+                adjacent_request_id,
             )
-            if request_id:
+            for request_id in dict.fromkeys(candidates):
+                if request_id not in pending_requests:
+                    continue
                 linked_request_ids.add(request_id)
                 for req in pending_requests[request_id]:
                     group.requests.append(req["warc_headers"])
@@ -1372,7 +1438,7 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
         # Two audits feed one warning, because they see different things. A group is only ever
         # created by a response/revisit or a metadata record, so orphan groups are
         # metadata-anchored captures whose anchor record is missing (truncated input) or of a
-        # type that is not extracted (e.g. resource). Requests are joined from the capture side
+        # type that is not extracted (e.g. resource). Requests are joined by their record IDs
         # and never create a group, so a request whose capture record never appeared is
         # invisible to the first audit and only the second sees it. The two record counts are
         # exact and run in parallel with the capture count (each dropped capture loses its
