@@ -76,7 +76,7 @@ warc2zip s3://commoncrawl/crawl-data/.../CC-MAIN-....warc.gz --profile myprofile
 | `--format {flat,sidecar}` | Output format (see [Output Formats](#output-formats) below)                            | `flat`                                  |
 | `--profile <name>`        | AWS profile for S3 access (s3:// inputs only)                                          | Default AWS credential chain            |
 | `--metadata-only`         | Write every CSV, manifest and sidecar but no payload files                             | Off, payloads are written               |
-| `--select <csv>`          | Convert only the captures listed in a `manifest.csv` from an earlier run on the same WARC (see [Building and downloading a subset](#building-and-downloading-a-subset)) | Off, every capture is converted |
+| `--select <csv>`          | Convert only the captures listed in a `manifest.csv` from an earlier run on the same archive (see [Building and downloading a subset](#building-and-downloading-a-subset)) | Off, every capture is converted |
 
 ### Caveats
 
@@ -155,9 +155,17 @@ without the captured content. Use `--select` with a CSV selection from an earlie
 on the same WACZ. Options such as `--limit` apply to each WARC inside the package.
 Supporting files are always kept in full. With `--dry-run`, no ZIP files are created.
 
-WACZ input can be local, remote, or passed through stdin. The entire package is saved
-to a temporary file before conversion, even with `--limit` or `--dry-run`. Allow enough
-disk space for the package and the output.
+In the manifest, `source_uri` identifies the package and WARC together, for example
+`collection.wacz/archive/data.warc.gz`. `warc_filename` retains the name from the
+WARC's own `WARC-Filename` header, with the same fallback as for standalone WARCs.
+Keep `source_uri` in a selection that covers multiple WARCs. `warc_filename` also
+works if that name identifies exactly one WARC in the package.
+
+If your selection contains only offsets, you can name a single WARC in the input:
+
+```bash
+warc2zip collection.wacz/archive/data.warc.gz --select subset.csv --output subset.zip
+```
 
 ## Reading the run summary
 

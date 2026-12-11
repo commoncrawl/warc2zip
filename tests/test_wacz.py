@@ -34,7 +34,7 @@ def manifest(path):
         return list(csv.DictReader(io.StringIO(archive.read(name).decode())))
 
 
-@pytest.mark.parametrize("count", [0, 1, 2])
+@pytest.mark.parametrize("count", [1, 2])
 def test_output_names_and_ancillary_contents(warc_path, tmp_path, count):
     source = make_wacz(tmp_path / "input.wacz", warc_path, count)
     output = tmp_path / "result.custom.zip"
@@ -67,16 +67,18 @@ def test_options_and_member_provenance(warc_path, tmp_path, output_format, metad
         rows = manifest(output)
         assert len(rows) == 1
         name = f"archive/{index}/test.warc" + (".gz" if index else "")
-        assert rows[0]["source_uri"] == f"zip://{name}::{source}"
+        assert rows[0]["source_uri"] == f"{source}/{name}"
+        assert rows[0]["warc_filename"] == "test.warc.gz"
         with zipfile.ZipFile(output) as archive:
             payloads = [n for n in archive.namelist() if n.endswith("1000000.html")]
             assert bool(payloads) is not metadata_only
             assert any(n.endswith(".response.http") for n in archive.namelist()) == (output_format == "sidecar")
 
 
-def test_dry_run_creates_no_outputs(warc_path, tmp_path, capsys):
+@pytest.mark.parametrize("selection", [None, "missing.csv"])
+def test_dry_run_creates_no_outputs(warc_path, tmp_path, capsys, selection):
     source = make_wacz(tmp_path / "input.wacz", warc_path)
-    main(str(source), str(tmp_path / "out.zip"), dry_run=True, limit=1)
+    assert main(str(source), str(tmp_path / "out.zip"), dry_run=True, limit=1, select=selection) == 0
     assert not list(tmp_path.glob("*.zip"))
     assert capsys.readouterr().out.count("[dry-run] 1 responses") == 2
 
@@ -106,7 +108,16 @@ def test_nonseekable_stdin(warc_path, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=Pipe(source.read_bytes())))
     output = tmp_path / "stdin.zip"
     assert main("-", str(output)) == 0
-    assert len(manifest(output)) == 3
+    rows = manifest(output)
+    assert len(rows) == 3
+    assert rows[0]["source_uri"] == "-/archive/0/test.warc"
+    selection = tmp_path / "select.csv"
+    with selection.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerow(rows[0])
+    assert main(str(source), str(tmp_path / "selected.zip"), select=str(selection)) == 0
+    assert len(manifest(tmp_path / "selected.zip")) == 1
 
 
 @pytest.mark.parametrize("protocol", ["ia", "http"])
@@ -133,7 +144,7 @@ def test_signature_detection_through_fsspec(warc_path, tmp_path):
 
 
 @pytest.mark.parametrize("csv_stdin", [False, True])
-def test_select_distinguishes_members_with_shared_warc_filename(warc_path, tmp_path, monkeypatch, csv_stdin):
+def test_select_distinguishes_members_with_shared_warcinfo_filename(warc_path, tmp_path, monkeypatch, csv_stdin):
     source = make_wacz(tmp_path / "input.wacz", warc_path)
     main(str(source), str(tmp_path / "full.zip"))
     # Both member WARCs advertise the same WARC-Filename and contain the same record IDs.
@@ -151,7 +162,8 @@ def test_select_distinguishes_members_with_shared_warc_filename(warc_path, tmp_p
     assert len(manifest(tmp_path / "selected_001.zip")) == 1
 
 
-def test_duplicate_selection_rows_select_once(warc_path, tmp_path, capsys):
+@pytest.mark.parametrize("alias", [False, True])
+def test_duplicate_selection_rows_select_once(warc_path, tmp_path, capsys, alias):
     source = make_wacz(tmp_path / "input.wacz", warc_path)
     assert main(str(source), str(tmp_path / "full.zip")) == 0
     rows = manifest(tmp_path / "full_001.zip")[:1]
@@ -159,7 +171,10 @@ def test_duplicate_selection_rows_select_once(warc_path, tmp_path, capsys):
     with selection.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
-        writer.writerows(rows + rows)
+        duplicate = dict(rows[0])
+        if alias:
+            duplicate["source_uri"] = "s3://bucket/input.wacz/archive/1/test.warc.gz"
+        writer.writerows(rows + [duplicate])
     capsys.readouterr()
     assert main(str(source), str(tmp_path / "selected.zip"), select=str(selection)) == 0
     assert "match no capture" not in capsys.readouterr().err
@@ -167,12 +182,16 @@ def test_duplicate_selection_rows_select_once(warc_path, tmp_path, capsys):
     assert len(manifest(tmp_path / "selected_001.zip")) == 1
 
 
-def test_select_missing_member_reports_failure(warc_path, tmp_path, capsys):
-    source = make_wacz(tmp_path / "input.wacz", warc_path, 1)
+@pytest.mark.parametrize("member_exists", [False, True])
+def test_unmatched_selection_reports_one_warning(warc_path, tmp_path, capsys, member_exists):
+    source = make_wacz(tmp_path / "input.wacz", warc_path)
     selection = tmp_path / "select.csv"
-    selection.write_text("source_uri,warc_record_offset\nzip://missing.warc::input.wacz,0\n", encoding="utf-8")
+    member = "archive/0/test.warc" if member_exists else "missing.warc"
+    selection.write_text(f"source_uri,warc_record_offset\n{source}/{member},99999999\n", encoding="utf-8")
     assert main(str(source), str(tmp_path / "out.zip"), select=str(selection)) == 1
-    assert "selected nothing" in capsys.readouterr().err
+    warnings = capsys.readouterr().err
+    assert warnings.count("warning:") == 1
+    assert "match no capture" in warnings
 
 
 @pytest.mark.parametrize("kind", ["warc", "wacz"])
@@ -197,3 +216,166 @@ def test_profile_applies_only_to_the_s3_input(warc_path, tmp_path, monkeypatch, 
     assert calls[0][0] == uri
     assert calls[0][1].get("profile") == ("cc" if protocol == "s3" else None)
     assert len(manifest(output)) == 3
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_package_without_warcs_is_rejected(warc_path, tmp_path, capsys, dry_run):
+    source = make_wacz(tmp_path / "empty.wacz", warc_path, 0)
+    assert main(str(source), str(tmp_path / "out.zip"), dry_run=dry_run) == 1
+    assert "No WARC files" in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.zip"))
+
+
+def test_offset_only_selection_requires_unambiguous_member(warc_path, tmp_path, capsys):
+    source = make_wacz(tmp_path / "input.wacz", warc_path)
+    selection = tmp_path / "select.csv"
+    selection.write_text("warc_record_offset\n0\n", encoding="utf-8")
+    assert main(str(source), str(tmp_path / "out.zip"), select=str(selection)) == 2
+    assert "offset alone is ambiguous" in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.zip"))
+    single = make_wacz(tmp_path / "single.wacz", warc_path, 1)
+    assert main(str(single), str(tmp_path / "full.zip")) == 0
+    offset = manifest(tmp_path / "full.zip")[0]["warc_record_offset"]
+    selection.write_text(f"warc_record_offset\n{offset}\n", encoding="utf-8")
+    assert main(str(single), str(tmp_path / "out.zip"), select=str(selection)) == 0
+    assert len(manifest(tmp_path / "out.zip")) == 1
+
+
+@pytest.mark.parametrize("seekable", [False, True])
+def test_short_reads_detect_signature_and_seekable_input_avoids_spooling(warc_path, tmp_path, monkeypatch, seekable):
+    import warc2zip
+
+    source = make_wacz(tmp_path / "input.wacz", warc_path, 1)
+
+    class ShortReads(io.BytesIO):
+        def read(self, size=-1):
+            return super().read(min(size, 2) if size >= 0 else size)
+
+        def seekable(self):
+            return seekable
+
+    # ZIP itself expects normal file reads after detection. Use short reads for pipes.
+    stream = io.BytesIO(source.read_bytes()) if seekable else ShortReads(source.read_bytes())
+    monkeypatch.setattr(warc2zip, "fsspec_open", lambda *a, **kw: stream)
+    monkeypatch.setattr(warc2zip, "get_file_size", lambda _: None)
+    if seekable:
+        def no_spool():
+            pytest.fail("Seekable WACZ must not be copied to a temporary file")
+        monkeypatch.setattr(warc2zip.tempfile, "TemporaryFile", no_spool)
+    assert main("extensionless", str(tmp_path / "out.zip"), dry_run=True, limit=1) == 0
+    assert not list(tmp_path.glob("*.zip"))
+
+
+def test_zip64_metadata_is_regenerated_without_mutating_source(warc_path, tmp_path, monkeypatch):
+    import struct
+    import warc2zip
+
+    # Exercise real ZIP64 headers with small fixtures instead of multi-gigabyte files.
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 100)
+    source = make_wacz(tmp_path / "input.wacz", warc_path, 1)
+    with zipfile.ZipFile(source, "a") as archive:
+        info = zipfile.ZipInfo("large.bin")
+        info.extra = b"\xfe\xca\x03\x00abc"
+        archive.writestr(info, b"x" * 200)
+    with zipfile.ZipFile(source) as archive:
+        member = archive.getinfo("large.bin")
+        original = (member.extra, member.header_offset, member.CRC, member.compress_size)
+        assert member.extra.startswith(b"\x01\x00")
+        assert warc2zip.convert_wacz(archive, str(source), str(tmp_path / "out.zip")) == 0
+        assert (member.extra, member.header_offset, member.CRC, member.compress_size) == original
+        assert archive.read(member) == b"x" * 200
+    data = (tmp_path / "out_wacz.zip").read_bytes()
+    with zipfile.ZipFile(tmp_path / "out_wacz.zip") as saved:
+        assert saved.read("large.bin") == b"x" * 200
+        info = saved.getinfo("large.bin")
+        assert b"\xfe\xca\x03\x00abc" in info.extra
+        offset = info.header_offset
+        name_size, extra_size = struct.unpack_from("<HH", data, offset + 26)
+        extra = data[offset + 30 + name_size:offset + 30 + name_size + extra_size]
+        tags = []
+        while extra:
+            tag, size = struct.unpack_from("<HH", extra)
+            tags.append(tag)
+            extra = extra[4 + size:]
+        assert tags.count(1) == 1
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_member_path_accepts_offset_only_selection(warc_path, tmp_path, ia_server, remote):
+    source = make_wacz(tmp_path / "input.wacz", warc_path)
+    assert main(str(source), str(tmp_path / "full.zip")) == 0
+    offset = manifest(tmp_path / "full_001.zip")[0]["warc_record_offset"]
+    selection = tmp_path / "select.csv"
+    selection.write_text(f"warc_record_offset\n{offset}\n", encoding="utf-8")
+    package = ia_server.add("collection", source) if remote else str(source)
+    output = tmp_path / "selected.zip"
+    assert main(package + "/archive/1/test.warc.gz", str(output), select=str(selection)) == 0
+    rows = manifest(output)
+    assert len(rows) == 1
+    assert rows[0]["source_uri"] == package + "/archive/1/test.warc.gz"
+    assert rows[0]["warc_filename"] == "test.warc.gz"
+    assert not list(tmp_path.glob("selected_0*.zip"))
+
+
+@pytest.mark.parametrize("shared_name", [False, True])
+def test_member_selection_with_warc_filename_only(warc_path, tmp_path, capsys, shared_name):
+    source = tmp_path / "input.wacz"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("archive/first.warc.gz", warc_path.read_bytes())
+        data = gzip.decompress(warc_path.read_bytes())
+        if not shared_name:
+            data = data.replace(b"WARC-Filename: test.warc.gz", b"WARC-Filename: unique.warc.gz", 1)
+        archive.writestr("archive/second.warc", data)
+    assert main(str(source), str(tmp_path / "full.zip")) == 0
+    row = manifest(tmp_path / "full_001.zip")[0]
+    selection = tmp_path / "select.csv"
+    selection.write_text(f"warc_filename,warc_record_offset\n{row['warc_filename']},{row['warc_record_offset']}\n",
+                         encoding="utf-8")
+    capsys.readouterr()
+    result = main(str(source), str(tmp_path / "selected.zip"), select=str(selection))
+    if shared_name:
+        assert result == 2
+        assert "warc_filename names multiple WARCs" in capsys.readouterr().err
+        assert not list(tmp_path.glob("selected*.zip"))
+    else:
+        assert result == 0
+        assert manifest(tmp_path / "selected_000.zip") == []
+        assert len(manifest(tmp_path / "selected_001.zip")) == 1
+
+
+def test_missing_member_path_does_not_create_outputs(warc_path, tmp_path, capsys):
+    source = make_wacz(tmp_path / "input.wacz", warc_path)
+    assert main(str(source) + "/archive/missing.warc.gz", str(tmp_path / "out.zip")) == 1
+    assert "WARC member not found" in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.zip"))
+
+
+@pytest.mark.parametrize(("source", "package", "member"), [
+    ("https://example.com/input.wacz/archive/test.warc.gz?token=abc", "https://example.com/input.wacz?token=abc", "archive/test.warc.gz"),
+    (r"C:\archives\input.WACZ\archive\test.warc.gz", r"C:\archives\input.WACZ", "archive/test.warc.gz"),
+    ("s3://bucket/input.wacz/archive/test.warc.gz", "s3://bucket/input.wacz", "archive/test.warc.gz"),
+    ("https://example.com/download?name=input.wacz", "https://example.com/download?name=input.wacz", None),
+])
+def test_member_input_paths(source, package, member):
+    from warc2zip import split_wacz_input
+
+    assert split_wacz_input(source) == (package, member)
+
+
+@pytest.mark.parametrize("seekable", [False, True])
+def test_truncated_wacz_returns_failure(warc_path, tmp_path, monkeypatch, capsys, seekable):
+    import warc2zip
+
+    source = make_wacz(tmp_path / "input.wacz", warc_path, 1)
+    data = source.read_bytes()
+
+    class Truncated(io.BytesIO):
+        size = len(data)
+
+        def seekable(self):
+            return seekable
+
+    monkeypatch.setattr(warc2zip, "fsspec_open", lambda *a, **kw: Truncated(data[:-30]))
+    assert main("input.wacz", str(tmp_path / "out.zip")) == 1
+    assert "incomplete wacz" in capsys.readouterr().err.lower()
+    assert not list(tmp_path.glob("*.zip"))
