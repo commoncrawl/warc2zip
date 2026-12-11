@@ -69,14 +69,14 @@ warc2zip s3://commoncrawl/crawl-data/.../CC-MAIN-....warc.gz --profile myprofile
 
 | Flag                      | Description                                                                            | Default                                 |
 |---------------------------|----------------------------------------------------------------------------------------|-----------------------------------------|
-| `input_file`              | Path or URI to a `.warc.gz` file: local, `s3://`, `http(s)://` or `ia://<item>/<file>` (positional, required) |                                         |
+| `input_file`              | Path or URI to a WARC, ARC, or WACZ file (local, `s3://`, `http(s)://`, or `ia://<item>/<file>`). WARC and ARC can be gzip-compressed. Use `-` for stdin (positional, required) |                                         |
 | `--output`                | Path to the output zip file                                                            | `{basename}_{hex}.zip` in the current directory, same hex and `_partial` rule as the root directory inside |
 | `--dry-run`               | Print summary without creating output. The scan always stops after at most 10 capture records, so it never streams the whole file; a lower `--limit` is respected |                                         |
 | `--limit <N>`             | Limit to N capture records, with their full set of associated request/metadata records | No limit, all records are processed     |
 | `--format {flat,sidecar}` | Output format (see [Output Formats](#output-formats) below)                            | `flat`                                  |
 | `--profile <name>`        | AWS profile for S3 access (s3:// inputs only)                                          | Default AWS credential chain            |
 | `--metadata-only`         | Write every CSV, manifest and sidecar but no payload files                             | Off, payloads are written               |
-| `--select <csv>`          | Convert only the captures listed in a `manifest.csv` from an earlier run on the same WARC (see [Building and downloading a subset](#building-and-downloading-a-subset)) | Off, every capture is converted |
+| `--select <csv>`          | Convert only the captures listed in a `manifest.csv` from an earlier run on the same archive (see [Building and downloading a subset](#building-and-downloading-a-subset)) | Off, every capture is converted |
 
 ### Caveats
 
@@ -135,6 +135,37 @@ warc2zip archive.warc.gz --metadata-only --output metadata.zip
 ```
 
 Every CSV, manifest, warcinfo file and sidecar is written exactly as it would be in a full run; only the payload files are omitted. Note this saves **output size, not transfer**: the WARC is still streamed from end to end, because counting and describing the records means reading them. `--limit` is the flag that shortens the read.
+
+### WACZ input
+
+A WACZ file packages one or more WARCs together with supporting files, such as page
+lists and indexes. Convert it directly without unpacking it first:
+
+```bash
+warc2zip collection.wacz --output result.zip
+```
+
+If the WACZ contains one WARC, the converted files go into `result.zip`. If it contains
+several WARCs, each gets its own ZIP, named `result_000.zip`, `result_001.zip`, and so on.
+Supporting files are saved unchanged in a separate `result_wacz.zip`.
+Without `--output`, warc2zip generates the output names automatically.
+
+The same options work as for WARC input. Use `--metadata-only` to extract metadata
+without the captured content. Use `--select` with a CSV selection from an earlier run
+on the same WACZ. Options such as `--limit` apply to each WARC inside the package.
+Supporting files are always kept in full. With `--dry-run`, no ZIP files are created.
+
+In the manifest, `source_uri` identifies the package and WARC together, for example
+`collection.wacz/archive/data.warc.gz`. `warc_filename` retains the name from the
+WARC's own `WARC-Filename` header, with the same fallback as for standalone WARCs.
+Keep `source_uri` in a selection that covers multiple WARCs. `warc_filename` also
+works if that name identifies exactly one WARC in the package.
+
+If your selection contains only offsets, you can name a single WARC in the input:
+
+```bash
+warc2zip collection.wacz/archive/data.warc.gz --select subset.csv --output subset.zip
+```
 
 ## Reading the run summary
 
