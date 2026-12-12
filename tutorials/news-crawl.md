@@ -18,6 +18,9 @@ This builds on [Work in a Warming World](warming-world.md). You'll need the CLI,
 a spreadsheet program or text editor for the CSVs, and a text editor for the
 saved HTML.
 
+🦆 Duck notes share findings from [Deeper into the news crawl](deeper-into-news-crawl.md),
+which explores the same files with DuckDB in more detail than a spreadsheet allows.
+
 ## Task 1: Choose a few hours of the crawl
 
 ### Set up warc2zip
@@ -99,6 +102,9 @@ Do the files include redirects and errors, or only successful replies? Count
 All **46,205 responses** have HTTP `200`. The CC-NEWS files in this window
 contain only successful HTTP responses, with no saved redirects or errors.
 
+> 🦆 A `200` can still hide a block: in a November 2026 file,
+> [0.8% of responses are bot challenges](deeper-into-news-crawl.md#blocked-sites-saved-as-200).
+
 ### What kinds of content were saved?
 
 To see which formats we'll be working with, count `detected_mime_type` in the
@@ -115,9 +121,15 @@ Almost all captures are HTML, so we'll focus on HTML pages. The 123 generic
 `application/octet-stream` entries have empty `content_type_header` values.
 warc2zip uses that fallback when no Content-Type header was stored.
 
+> 🦆 All 123 come from [kp.ru and its regional sites](deeper-into-news-crawl.md#where-do-the-responses-without-a-content-type-come-from).
+
 URLs can also identify technical files. A path of `/robots.txt` in
 `warc_target_uri` would identify a site's crawling rules. No such URL appears
 in these manifests.
+
+> 🦆 [Ten hosts supply 44% of all responses](deeper-into-news-crawl.md#which-sites-dominate), and
+> not all are news: salary tables, crypto prices, and fundraising pages are
+> among them.
 
 ### What can the headers tell us about language?
 
@@ -145,6 +157,9 @@ capitalization. Keep `und`, meaning undetermined, in its own group:
 
 Most captures have no language declaration, so these headers give us only a
 partial picture. Next, we'll compare some declarations with the saved text.
+
+> 🦆 [Every request asks for English first](deeper-into-news-crawl.md#task-3-see-what-ccbot-asked-for),
+> but only 36 responses say they vary by that header.
 
 ## Task 3: Look at a small content selection
 
@@ -226,6 +241,10 @@ CNA's `1001803.html` in news-2 and The Independent's `1000798.html` in news-3
 contain article text alongside sign-in or support prompts. We found no
 login-wall example in the nine selected pages.
 
+> 🦆 Of the 3,424 HTML replies under 30 KB,
+> [3,059 have almost no readable text](deeper-into-news-crawl.md#count-the-pages-without-text). Most
+> are pages that need JavaScript; only 3 are bot challenges.
+
 ### Language in the saved text
 
 Compare the text with its HTTP `content_language` value and, where present,
@@ -245,6 +264,10 @@ The Daily Herald and SportSpyder captures have no article text to classify.
 Of the seven captures with news text, five are non-English. We chose these
 examples partly for their languages, so this ratio does not estimate the
 language mix of all three WARCs.
+
+> 🦆 In a random sample of 1,000 pages, [`<html lang>` is on 98% and agrees with
+> the detected language 97% of the time](deeper-into-news-crawl.md#compare-declarations-with-the-text).
+> [About two thirds aren't in English](deeper-into-news-crawl.md#estimate-the-language-mix).
 
 ### Page size and article length
 
