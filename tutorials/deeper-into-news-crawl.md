@@ -21,8 +21,8 @@ flowchart LR
 ```
 
 We'll use [DuckDB](https://duckdb.org/), which runs SQL queries on CSV files,
-and a short Python script that you can copy. You don't need to know SQL
-already: each query comes with a sentence explaining what it does.
+and a short Python script. Each query comes with a sentence explaining what it
+does.
 
 ## Task 1: Load the metadata into DuckDB
 
