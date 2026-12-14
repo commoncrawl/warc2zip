@@ -220,3 +220,37 @@ def test_conversion_survives_a_503_and_a_dropped_connection(faulty_server, tmp_p
     assert err.count("retrying in") == 2
     assert payloads(tmp_path / "remote.zip") == payloads(tmp_path / "local.zip")
     assert len(payloads(tmp_path / "remote.zip")) == 3
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("wacz", [False, True])
+def test_conversion_uses_one_retry_budget(warc_path, tmp_path, monkeypatch, dry_run, wacz):
+    if wacz:
+        from test_wacz import make_wacz
+
+        source = make_wacz(tmp_path / "input.wacz", warc_path, 1)
+        with zipfile.ZipFile(source) as archive:
+            member = archive.infolist()[0]
+            start = member.header_offset + 30 + len(member.filename.encode()) + len(member.extra)
+            end = start + member.compress_size
+    else:
+        source = warc_path
+        start, end = 4, len(source.read_bytes())
+
+    class FailingReads(io.BytesIO):
+        failures = 0
+
+        def read(self, size=-1):
+            if (not wacz and size != 4) or (wacz and start <= self.tell() < end):
+                self.failures += 1
+                raise OSError("connection failed")
+            return super().read(size)
+
+    stream = FailingReads(source.read_bytes())
+    sleeps = []
+    monkeypatch.setattr(warc2zip, "fsspec_open", lambda *a, **kw: stream)
+    monkeypatch.setattr(warc2zip, "CountingStream", functools.partial(CountingStream, sleep=sleeps.append))
+    with pytest.raises(OSError, match="connection failed"):
+        main(str(source), str(tmp_path / "out.zip"), dry_run=dry_run)
+    assert stream.failures == FETCH_DEFAULT_RETRIES + 1
+    assert len(sleeps) == FETCH_DEFAULT_RETRIES

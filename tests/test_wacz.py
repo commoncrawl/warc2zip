@@ -357,9 +357,9 @@ def test_missing_member_path_does_not_create_outputs(warc_path, tmp_path, capsys
     ("https://example.com/download?name=input.wacz", "https://example.com/download?name=input.wacz", None),
 ])
 def test_member_input_paths(source, package, member):
-    from warc2zip import split_wacz_input
+    from warc2zip import wacz_input_paths
 
-    assert split_wacz_input(source) == (package, member)
+    assert list(wacz_input_paths(source)) == ([(package, member)] if member is not None else [])
 
 
 @pytest.mark.parametrize("seekable", [False, True])
@@ -379,3 +379,76 @@ def test_truncated_wacz_returns_failure(warc_path, tmp_path, monkeypatch, capsys
     assert main("input.wacz", str(tmp_path / "out.zip")) == 1
     assert "incomplete wacz" in capsys.readouterr().err.lower()
     assert not list(tmp_path.glob("*.zip"))
+
+
+@pytest.mark.parametrize(("member_only", "extensionless"), [(False, False), (True, False), (False, True)])
+def test_merged_selection_ignores_other_inputs(warc_path, tmp_path, capsys, member_only, extensionless):
+    source = make_wacz(tmp_path / ("input" if extensionless else "input.wacz"), warc_path)
+    assert main(str(source), str(tmp_path / "full.zip")) == 0
+    rows = manifest(tmp_path / "full_001.zip")[:1]
+    # Other packages can contain the same member paths, offsets and record IDs.
+    foreign = [dict(row, source_uri=row["source_uri"].replace(str(source) + "/", str(tmp_path / "other.wacz") + "/"))
+               for row in manifest(tmp_path / "full_001.zip")]
+    foreign += [dict(rows[0], source_uri="other.warc.gz", warc_filename="other.warc.gz")]
+    if member_only:
+        foreign += manifest(tmp_path / "full_000.zip")
+    selection = tmp_path / "select.csv"
+    with selection.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows + foreign)
+    capsys.readouterr()
+    input_path = str(source) + ("/archive/1/test.warc.gz" if member_only else "")
+    assert main(input_path, str(tmp_path / "selected.zip"), select=str(selection)) == 0
+    assert "match no capture" not in capsys.readouterr().err
+    assert len(manifest(tmp_path / ("selected.zip" if member_only else "selected_001.zip"))) == 1
+    if not member_only:
+        assert manifest(tmp_path / "selected_000.zip") == []
+
+
+@pytest.mark.parametrize("backend", ["local", "http", "s3"])
+@pytest.mark.parametrize("member_only", [False, True])
+def test_real_file_inside_wacz_named_directory(warc_path, tmp_path, ia_server, monkeypatch, backend, member_only):
+    import fsspec
+    import warc2zip
+
+    directory = ia_server.directory / "folder.wacz"
+    directory.mkdir()
+    if member_only:
+        source = make_wacz(directory / "input.wacz", warc_path)
+        suffix = "/archive/1/test.warc.gz"
+    else:
+        source = directory / "test.warc.gz"
+        source.write_bytes(warc_path.read_bytes())
+        suffix = ""
+    if backend == "local":
+        uri = str(source)
+    elif backend == "http":
+        uri = ia_server.download_url + "folder.wacz/" + source.name
+    else:
+        uri = "s3://bucket/folder.wacz/" + source.name
+        with fsspec.open("memory://" + uri[5:], "wb") as stream:
+            stream.write(source.read_bytes())
+        monkeypatch.setattr(warc2zip, "fsspec_open", lambda path, mode, **kw: fsspec.open("memory://" + path[5:], mode))
+        monkeypatch.setattr(warc2zip, "get_file_size", lambda _: None)
+    output = tmp_path / "out.zip"
+    assert main(uri + suffix, str(output), profile="test") == 0
+    rows = manifest(output)
+    assert len(rows) == 3
+    assert rows[0]["source_uri"] == uri + suffix
+
+
+@pytest.mark.parametrize("error", [PermissionError("denied"), OSError("connection failed")])
+def test_path_fallback_does_not_hide_access_or_connection_errors(tmp_path, monkeypatch, error):
+    import warc2zip
+
+    calls = []
+
+    def open_input(path, *args, **kwargs):
+        calls.append(path)
+        raise error
+
+    monkeypatch.setattr(warc2zip, "fsspec_open", open_input)
+    with pytest.raises(type(error), match=str(error)):
+        main("https://example.com/input.wacz/archive/test.warc.gz", str(tmp_path / "out.zip"))
+    assert calls == ["https://example.com/input.wacz/archive/test.warc.gz"]

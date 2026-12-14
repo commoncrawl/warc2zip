@@ -18,8 +18,8 @@ import tempfile
 import time
 import zipfile
 from collections import Counter
-from contextlib import nullcontext
-from dataclasses import dataclass, field
+from contextlib import ExitStack, nullcontext
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -1134,27 +1134,43 @@ def wacz_member_source(input_file, member):
     return input_file.rstrip("/\\") + "/" + member
 
 
-def split_wacz_input(input_file):
-    """Split package.wacz/archive/member.warc.gz without changing the package URI."""
+def wacz_input_paths(input_file):
+    """Possible package/member boundaries, without changing URL query parameters."""
     parsed = urlparse(input_file)
     is_uri = bool(parsed.scheme and len(parsed.scheme) > 1)
     path = parsed.path if is_uri else input_file
-    match = re.match(r"(?i)^(.*?\.wacz)[/\\](.+)$", path)
-    if not match:
-        return input_file, None
-    package, member = match.groups()
-    if is_uri:
-        package = parsed._replace(path=package).geturl()
-    return package, member.replace("\\", "/")
+    for match in re.finditer(r"(?i)\.wacz[/\\]", path):
+        package, member = path[:match.end() - 1], path[match.end():]
+        if member:
+            if is_uri:
+                package = parsed._replace(path=package).geturl()
+            yield package, member.replace("\\", "/")
 
 
 def main(input_file, output_path=None, dry_run=False, limit=None, output_format="flat", metadata_only=False,
          select=None, profile=None):
     """Read WARC/ARC input or pass embedded WARC streams from a WACZ to the same converter."""
-    input_file, warc_member = split_wacz_input(input_file)
-    # Apply S3 credentials when opening the input, before dispatching WACZ members.
-    open_kwargs = {"profile": profile} if profile and urlparse(input_file).scheme == "s3" else {}
-    with fsspec_open(input_file, "rb", default_fh=sys.stdin.buffer, **open_kwargs) as raw_stream:
+    # Prefer a real file over the package/member shorthand, for every backend.
+    candidates = [(input_file, None), *reversed(list(wacz_input_paths(input_file)))]
+    with ExitStack() as stack:
+        original_error = None
+        for path, warc_member in candidates:
+            open_kwargs = {"profile": profile} if profile and urlparse(path).scheme == "s3" else {}
+            try:
+                raw_stream = stack.enter_context(fsspec_open(path, "rb", default_fh=sys.stdin.buffer, **open_kwargs))
+            except (FileNotFoundError, NotADirectoryError, IsADirectoryError, FileExistsError) as exc:
+                original_error = original_error or exc
+                continue
+            except PermissionError as exc:
+                # Windows reports opening a local directory as access denied.
+                if len(urlparse(path).scheme) <= 1 and os.path.isdir(path):
+                    original_error = original_error or exc
+                    continue
+                raise
+            input_file = path
+            break
+        else:
+            raise original_error
         file_size = getattr(raw_stream, "size", None) or get_file_size(input_file)
         # Keep retry handling active during detection and ZIP random-access reads.
         reader = CountingStream(raw_stream, label=input_file)
@@ -1212,6 +1228,7 @@ def convert_wacz(archive, input_file, output_path=None, *, dry_run=False, limit=
     if not members:
         print(f"warning: No WARC files in {input_file}", file=sys.stderr)
         return 1
+    member_paths = {member.filename for member in members}
     if warc_member is not None:
         members = [member for member in members if member.filename == warc_member]
         if not members:
@@ -1223,10 +1240,25 @@ def convert_wacz(archive, input_file, output_path=None, *, dry_run=False, limit=
     declared_names = None
     unique_rows = {}
     for row in rows:
-        _, member_name = split_wacz_input(row.source_uri)
+        member_name = None
+        package_paths = list(wacz_input_paths(row.source_uri))
+        if package_paths:
+            matches = [name for package, name in package_paths
+                       if row_names_input(replace(row, source_uri=package, warc_filename=""), input_file, "")]
+            if not matches:
+                continue  # Another package, just as standalone WARC selection ignores other files.
+            member_name = next((name for name in matches if name in member_paths), matches[-1])
         if member_name is None and row.source_uri:
             source_path = urlparse(row.source_uri).path.replace("\\", "/")
-            matches = [member.filename for member in members if source_path.endswith("/" + member.filename)]
+            matches = [name for name in member_paths if source_path.endswith("/" + name)]
+            if matches:
+                # Extensionless packages and stdin also produce package/member source paths.
+                matches = [name for name in matches
+                           if row.source_uri.startswith("-/") or row_names_input(
+                               replace(row, source_uri=row.source_uri.rsplit("/" + name, 1)[0], warc_filename=""),
+                               input_file, "")]
+                if not matches:
+                    continue
             member_name = matches[0] if len(matches) == 1 else None
         if member_name is None and row.warc_filename:
             if declared_names is None:
@@ -1243,7 +1275,16 @@ def convert_wacz(archive, input_file, output_path=None, *, dry_run=False, limit=
                 print(f"error: {select} line {row.line}: warc_filename names multiple WARCs. "
                       "Keep source_uri or specify package.wacz/path/to/file.warc.gz as input", file=sys.stderr)
                 return 2
-            member_name = matches[0] if matches else ""
+            if not matches:
+                continue
+            member_name = matches[0]
+        if member_name is None and row.source_uri:
+            matches = [member.filename for member in members
+                       if input_basename(row.source_uri) == input_basename(member.filename)]
+            if not matches:
+                continue
+            if len(matches) == 1:
+                member_name = matches[0]
         if member_name is None:
             if warc_count > 1:
                 print(f"error: {select} line {row.line}: an offset alone is ambiguous in a multi-WARC package. "
@@ -1251,6 +1292,8 @@ def convert_wacz(archive, input_file, output_path=None, *, dry_run=False, limit=
                       file=sys.stderr)
                 return 2
             member_name = members[0].filename
+        if warc_member is not None and member_name != warc_member:
+            continue
         unique_rows.setdefault((member_name, row.offset, row.record_id), row)
     selection = list(unique_rows.values())
     selected_lines = set()
@@ -1311,6 +1354,7 @@ def convert_archive(input_file, output_path=None, dry_run=False, limit=None, out
                     _selection=None, _allow_empty_select=False, _selected_lines=None, _run_id=None):
     # Internal arguments let WACZ reuse this converter with an already open member,
     # a shared selection, and one run ID. Direct WARC/ARC calls use the defaults.
+    # Supplied streams already have source-level retries. The progress wrapper must not retry again.
     file_size = _file_size if _stream is not None else get_file_size(input_file)
     partial = limit is not None
 
@@ -1332,7 +1376,7 @@ def convert_archive(input_file, output_path=None, dry_run=False, limit=None, out
         with nullcontext(_stream) if _stream is not None else fsspec_open(
             input_file, "rb", default_fh=sys.stdin.buffer
         ) as stream:
-            stream = CountingStream(stream, label=input_file)
+            stream = CountingStream(stream, label=input_file, retries=0 if _stream is not None else FETCH_DEFAULT_RETRIES)
             with tqdm(total=file_size, unit="B", unit_scale=True, desc="Scanning") as pbar:
                 for record in open_archive_iterator(stream):
                     if limit_reached and record.rec_type in ("response", "revisit"):
@@ -1406,7 +1450,7 @@ def convert_archive(input_file, output_path=None, dry_run=False, limit=None, out
             # Count reads ourselves so an early EOF is not mistaken for a complete archive.
             # if we ever decide to add partial-range downloads, this needs to account for that
             expected_size = getattr(raw_stream, "size", None) or file_size
-            stream = CountingStream(raw_stream, label=input_file)
+            stream = CountingStream(raw_stream, label=input_file, retries=0 if _stream is not None else FETCH_DEFAULT_RETRIES)
             pbar = tqdm(total=file_size, unit="B", unit_scale=True, desc="Reading WARC")
             # Held by name rather than iterated anonymously: get_record_offset() /
             # get_record_length() hang off the iterator, not the record.
