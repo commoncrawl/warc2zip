@@ -1,6 +1,6 @@
 # warc2zip
 
-`warc2zip` converts WARC web archive files (and ARC and WACZ files) into zip archives, while preserving 100% of the metadata.
+`warc2zip` converts web archive files (WARC, ARC and WACZ formats) into zip archives, while preserving 100% of the metadata.
 
 The goal of warc2zip is to facilitate low-code and no-code usage of web archives. A researcher
 can make a selection of WARCs, perhaps from an Archive-It collection, perhaps a Browsertrix
