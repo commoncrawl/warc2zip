@@ -1,6 +1,6 @@
 # warc2zip
 
-`warc2zip` converts WARC web archive files into zip archives, while preserving 100% of the metadata.
+`warc2zip` converts WARC web archive files (and ARC and WACZ files) into zip archives, while preserving 100% of the metadata.
 
 The goal of warc2zip is to facilitate low-code and no-code usage of web archives. A researcher
 can make a selection of WARCs, perhaps from an Archive-It collection, perhaps a Browsertrix
@@ -38,7 +38,10 @@ pip install -e ".[dev]"
 
 ```bash
 warc2zip <path/to/file.warc.gz>
+warc2zip <path/to/collection.wacz>
 ```
+
+For WACZ packages, see [WACZ input](#wacz-input).
 
 Input can be a local path or a remote URI (S3, HTTP, an Internet Archive item, etc.):
 
@@ -69,8 +72,8 @@ warc2zip s3://commoncrawl/crawl-data/.../CC-MAIN-....warc.gz --profile myprofile
 
 | Flag                      | Description                                                                            | Default                                 |
 |---------------------------|----------------------------------------------------------------------------------------|-----------------------------------------|
-| `input_file`              | Path or URI to a WARC, ARC, or WACZ file (local, `s3://`, `http(s)://`, or `ia://<item>/<file>`). WARC and ARC can be gzip-compressed. Use `-` for stdin (positional, required) |                                         |
-| `--output`                | Path to the output zip file                                                            | `{basename}_{hex}.zip` in the current directory, same hex and `_partial` rule as the root directory inside |
+| `input_file`              | Path or URI to a WARC, ARC, or WACZ file (local, `s3://`, `http(s)://`, or `ia://<item>/<file>`). WARC and ARC can be gzip-compressed. A single WARC inside a WACZ can be named as `package.wacz/path/to/file.warc.gz`. Use `-` for stdin (positional, required) |                                         |
+| `--output`                | Path to the output zip file. For WACZ input, supporting files go into an extra `_wacz.zip`, and a WACZ with several WARCs gets one zip per WARC, with `_000`, `_001`, … added before `.zip` (see [WACZ input](#wacz-input)) | `{basename}_{hex}.zip` in the current directory, same hex and `_partial` rule as the root directory inside |
 | `--dry-run`               | Print summary without creating output. Scans at most 10 capture records per WARC or ARC and respects a lower `--limit` |                                         |
 | `--limit <N>`             | Limit to N capture records per WARC or ARC, with their full set of associated request/metadata records | No limit, all records are processed     |
 | `--format {flat,sidecar}` | Output format (see [Output Formats](#output-formats) below)                            | `flat`                                  |
@@ -148,7 +151,9 @@ warc2zip collection.wacz --output result.zip
 If the WACZ contains one WARC, the converted files go into `result.zip`. If it contains
 several WARCs, each gets its own ZIP, named `result_000.zip`, `result_001.zip`, and so on.
 Supporting files are saved unchanged in a separate `result_wacz.zip`.
-Without `--output`, warc2zip generates the output names automatically.
+Without `--output`, the names follow the same `{basename}_{hex}` rule as for WARC input,
+for example `collection_98f2_000.zip`, `collection_98f2_001.zip` and `collection_98f2_wacz.zip`
+(`collection_98f2_partial_000.zip` and so on with `--limit`).
 
 The same options work as for WARC input. Use `--metadata-only` to extract metadata
 without the captured content. Use `--select` with a CSV selection from an earlier run
