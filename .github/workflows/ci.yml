@@ -10,6 +10,27 @@ on:
 # layout differs (.venv/bin vs .venv\Scripts). One command per `run:` — PowerShell checks only
 # the last command's exit code, so a failure earlier in a multi-line block would pass unseen.
 jobs:
+  # Ruff at the version pinned in pyproject.toml's dev extra, over the whole repo (code and tests).
+  # Fix locally with `ruff format .` and `ruff check --fix .`.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Create venv
+        run: uv venv --python 3.12
+
+      - name: Install dependencies
+        run: uv pip install -e ".[dev]"
+
+      - name: Lint
+        run: uv run --no-sync ruff check --output-format=github .
+
+      - name: Format check
+        run: uv run --no-sync ruff format --check --diff .
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -73,11 +94,3 @@ jobs:
 
       - name: Integration tests
         run: uv run --no-sync pytest -q -m integration --durations=10
-
-      # Ruff linting/formatting — uncomment when ready to enforce in CI (one command per step)
-      # - name: Install ruff
-      #   run: uv pip install ruff
-      # - name: Lint
-      #   run: uv run --no-sync ruff check warc2zip.py
-      # - name: Format check
-      #   run: uv run --no-sync ruff format --check warc2zip.py

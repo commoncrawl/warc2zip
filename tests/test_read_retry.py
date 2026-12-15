@@ -13,6 +13,7 @@ import re
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
 
 import pytest
 from warcio.statusandheaders import StatusAndHeaders
@@ -136,8 +137,8 @@ class _FaultyRangeHandler(BaseHTTPRequestHandler):
     "503" answers with 503, "drop" sends the headers and half the body then closes."""
 
     data = b""
-    faults = []
-    ranged_gets = []
+    faults: ClassVar[list[str]] = []
+    ranged_gets: ClassVar[list[str | None]] = []
 
     def log_message(self, *args):
         pass

@@ -1204,9 +1204,13 @@ def main(
             b"PK\x03\x04",
             b"PK\x05\x06",
         )
-        options = dict(
-            dry_run=dry_run, limit=limit, output_format=output_format, metadata_only=metadata_only, select=select
-        )
+        options = {
+            "dry_run": dry_run,
+            "limit": limit,
+            "output_format": output_format,
+            "metadata_only": metadata_only,
+            "select": select,
+        }
         seekable = reader.seekable()
         if seekable:
             reader.seek(0)

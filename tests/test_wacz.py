@@ -273,6 +273,7 @@ def test_short_reads_detect_signature_and_seekable_input_avoids_spooling(warc_pa
 
 def test_zip64_metadata_is_regenerated_without_mutating_source(warc_path, tmp_path, monkeypatch):
     import struct
+
     import warc2zip
 
     # Exercise real ZIP64 headers with small fixtures instead of multi-gigabyte files.
@@ -434,6 +435,7 @@ def test_merged_selection_ignores_other_inputs(warc_path, tmp_path, capsys, memb
 @pytest.mark.parametrize("member_only", [False, True])
 def test_real_file_inside_wacz_named_directory(warc_path, tmp_path, ia_server, monkeypatch, backend, member_only):
     import fsspec
+
     import warc2zip
 
     directory = ia_server.directory / "folder.wacz"
