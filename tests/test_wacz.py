@@ -335,7 +335,7 @@ def test_member_selection_with_warc_filename_only(warc_path, tmp_path, capsys, s
     result = main(str(source), str(tmp_path / "selected.zip"), select=str(selection))
     if shared_name:
         assert result == 2
-        assert "warc_filename names multiple WARCs" in capsys.readouterr().err
+        assert "selection names multiple WARCs" in capsys.readouterr().err
         assert not list(tmp_path.glob("selected*.zip"))
     else:
         assert result == 0
@@ -387,9 +387,12 @@ def test_merged_selection_ignores_other_inputs(warc_path, tmp_path, capsys, memb
     assert main(str(source), str(tmp_path / "full.zip")) == 0
     rows = manifest(tmp_path / "full_001.zip")[:1]
     # Other packages can contain the same member paths, offsets and record IDs.
-    foreign = [dict(row, source_uri=row["source_uri"].replace(str(source) + "/", str(tmp_path / "other.wacz") + "/"))
+    other = tmp_path / ("other" if extensionless else "other.wacz")
+    foreign = [dict(row, source_uri=row["source_uri"].replace(str(source) + "/", str(other) + "/"))
                for row in manifest(tmp_path / "full_001.zip")]
     foreign += [dict(rows[0], source_uri="other.warc.gz", warc_filename="other.warc.gz")]
+    foreign += [dict(rows[0], source_uri="", warc_filename="unrelated.warc.gz")]
+    foreign += [dict(rows[0], source_uri="another.warc.gz", warc_filename="")]
     if member_only:
         foreign += manifest(tmp_path / "full_000.zip")
     selection = tmp_path / "select.csv"
@@ -400,7 +403,10 @@ def test_merged_selection_ignores_other_inputs(warc_path, tmp_path, capsys, memb
     capsys.readouterr()
     input_path = str(source) + ("/archive/1/test.warc.gz" if member_only else "")
     assert main(input_path, str(tmp_path / "selected.zip"), select=str(selection)) == 0
-    assert "match no capture" not in capsys.readouterr().err
+    messages = capsys.readouterr().err
+    assert "match no capture" not in messages
+    assert messages.count("note:") == 1
+    assert f"note: {len(foreign)} row(s) name another WARC and were not selected" in messages
     assert len(manifest(tmp_path / ("selected.zip" if member_only else "selected_001.zip"))) == 1
     if not member_only:
         assert manifest(tmp_path / "selected_000.zip") == []
@@ -439,7 +445,7 @@ def test_real_file_inside_wacz_named_directory(warc_path, tmp_path, ia_server, m
 
 
 @pytest.mark.parametrize("error", [PermissionError("denied"), OSError("connection failed")])
-def test_path_fallback_does_not_hide_access_or_connection_errors(tmp_path, monkeypatch, error):
+def test_path_fallback_preserves_access_or_connection_errors(tmp_path, monkeypatch, error):
     import warc2zip
 
     calls = []
@@ -451,4 +457,139 @@ def test_path_fallback_does_not_hide_access_or_connection_errors(tmp_path, monke
     monkeypatch.setattr(warc2zip, "fsspec_open", open_input)
     with pytest.raises(type(error), match=str(error)):
         main("https://example.com/input.wacz/archive/test.warc.gz", str(tmp_path / "out.zip"))
-    assert calls == ["https://example.com/input.wacz/archive/test.warc.gz"]
+    expected = ["https://example.com/input.wacz/archive/test.warc.gz"]
+    if isinstance(error, PermissionError):
+        expected.append("https://example.com/input.wacz")
+    assert calls == expected
+
+
+@pytest.mark.parametrize("protocol", ["https", "s3"])
+def test_member_path_falls_back_after_access_denied(warc_path, tmp_path, monkeypatch, protocol):
+    import warc2zip
+
+    source = make_wacz(tmp_path / "input.wacz", warc_path, 1)
+    package = f"{protocol}://example/input.wacz"
+    input_path = package + "/archive/0/test.warc"
+    calls = []
+
+    def open_input(path, mode, **kwargs):
+        calls.append((path, kwargs.get("profile")))
+        if path != package:
+            raise PermissionError(path)
+        return io.BytesIO(source.read_bytes())
+
+    monkeypatch.setattr(warc2zip, "fsspec_open", open_input)
+    monkeypatch.setattr(warc2zip, "get_file_size", lambda _: None)
+    output = tmp_path / "out.zip"
+    assert main(input_path, str(output), profile="test") == 0
+    assert len(manifest(output)) == 3
+    profile = "test" if protocol == "s3" else None
+    assert calls == [(input_path, profile), (package, profile)]
+
+
+def test_no_candidate_opens_preserves_original_access_error(tmp_path, monkeypatch):
+    import warc2zip
+
+    original = PermissionError("original access denied")
+    input_path = "s3://bucket/folder.wacz/input.wacz/archive/test.warc.gz"
+    calls = []
+
+    def open_input(path, mode, **kwargs):
+        calls.append(path)
+        if path == input_path:
+            raise original
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(warc2zip, "fsspec_open", open_input)
+    with pytest.raises(PermissionError) as caught:
+        main(input_path, str(tmp_path / "out.zip"))
+    assert caught.value is original
+    assert calls == [input_path, "s3://bucket/folder.wacz/input.wacz", "s3://bucket/folder.wacz"]
+
+
+@pytest.mark.parametrize("case", ["duplicate", "unreached_limit", "reached_limit", "source_name", "header_name", "wrong_id", "foreign"])
+def test_selection_matches_standalone_warc_behavior(warc_path, tmp_path, capsys, case):
+    from warc2zip import input_basename
+
+    package = make_wacz(tmp_path / "input.wacz", warc_path, 1)
+    for label, source in (("warc", warc_path), ("wacz", package)):
+        full = tmp_path / f"{label}-full.zip"
+        assert main(str(source), str(full), metadata_only=True) == 0
+        row = manifest(full)[0]
+        rows = [row]
+        options = {}
+        if case == "duplicate":
+            rows.append(dict(row, warc_record_id=""))
+        elif case in ("unreached_limit", "reached_limit"):
+            rows.append(dict(row, warc_record_offset="99999999"))
+            options["limit"] = 100 if case == "unreached_limit" else 1
+        elif case == "source_name":
+            rows = [dict(row, source_uri=input_basename(row["source_uri"]), warc_filename="other.warc.gz")]
+        elif case == "header_name":
+            rows = [dict(row, source_uri="renamed.warc.gz")]
+        elif case == "wrong_id":
+            rows = [dict(row, warc_record_id="<urn:uuid:wrong>")]
+        else:
+            rows = [dict(row, source_uri="other.warc.gz", warc_filename="other.warc.gz")]
+        selection = tmp_path / f"{label}-select.csv"
+        with selection.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(row))
+            writer.writeheader()
+            writer.writerows(rows)
+        capsys.readouterr()
+        output = tmp_path / f"{label}-selected.zip"
+        assert main(str(source), str(output), select=str(selection), **options) == int(case in ("unreached_limit", "wrong_id", "foreign"))
+        assert len(manifest(output)) == (0 if case in ("wrong_id", "foreign") else 1)
+        messages = capsys.readouterr().err
+        assert ("match no capture" in messages) == (case == "unreached_limit")
+
+
+@pytest.mark.parametrize("package_name", ["input.wacz", "input%20file"])
+def test_member_uri_escapes_special_characters(warc_path, tmp_path, monkeypatch, package_name):
+    import warc2zip
+
+    package = f"https://example.com/{package_name}?token=abc"
+    member = "archive/file #?%.warc.gz"
+    source = tmp_path / "input.wacz"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr(member, warc_path.read_bytes())
+
+    def open_input(path, *args, **kwargs):
+        if path != package:
+            raise FileNotFoundError(path)
+        return io.BytesIO(source.read_bytes())
+
+    monkeypatch.setattr(warc2zip, "fsspec_open", open_input)
+    monkeypatch.setattr(warc2zip, "get_file_size", lambda _: None)
+    full = tmp_path / "full.zip"
+    assert main(package, str(full)) == 0
+    member_uri = manifest(full)[0]["source_uri"]
+    assert member_uri == f"https://example.com/{package_name}/archive/file%20%23%3F%25.warc.gz?token=abc"
+    if package_name.endswith(".wacz"):
+        assert main(member_uri, str(tmp_path / "selected.zip")) == 0
+    selection = tmp_path / "select.csv"
+    rows = manifest(full)[:1]
+    with selection.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    assert main(package, str(tmp_path / "subset.zip"), select=str(selection)) == 0
+    assert len(manifest(tmp_path / "subset.zip")) == 1
+
+
+@pytest.mark.parametrize("source_name", ["result_wacz.zip", "result_000.zip"])
+def test_generated_output_cannot_overwrite_package(warc_path, tmp_path, capsys, source_name):
+    source = make_wacz(tmp_path / source_name, warc_path)
+    original = source.read_bytes()
+    assert main(str(source), str(tmp_path / "result.zip")) == 1
+    assert "overwrite" in capsys.readouterr().err
+    assert source.read_bytes() == original
+    assert {path.name for path in tmp_path.glob("*.zip")} == {source.name}
+
+
+@pytest.mark.parametrize("uri", [False, True])
+def test_standalone_warc_input_is_not_overwritten(warc_path, uri):
+    original = warc_path.read_bytes()
+    source = warc_path.as_uri() if uri else str(warc_path)
+    assert main(source, str(warc_path)) == 1
+    assert warc_path.read_bytes() == original

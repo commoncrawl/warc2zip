@@ -206,7 +206,14 @@ def payloads(zip_path):
         return sorted(zf.read(n) for n in zf.namelist() if PAYLOAD_RE.match(n.rsplit("/", 1)[-1]))
 
 
-def test_conversion_survives_a_503_and_a_dropped_connection(faulty_server, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("wacz", [False, True])
+def test_conversion_survives_a_503_and_a_dropped_connection(faulty_server, tmp_path, monkeypatch, capsys, wacz):
+    if wacz:
+        package = tmp_path / "input.wacz"
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr("archive/test.warc.gz", faulty_server.local.read_bytes())
+        faulty_server.local = package
+        faulty_server.data = package.read_bytes()
     faulty_server.faults[:] = ["503", "drop"]
     sleeps = []
     monkeypatch.setattr(warc2zip, "CountingStream", functools.partial(CountingStream, sleep=sleeps.append))

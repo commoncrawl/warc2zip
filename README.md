@@ -167,6 +167,14 @@ If your selection contains only offsets, you can name a single WARC in the input
 warc2zip collection.wacz/archive/data.warc.gz --select subset.csv --output subset.zip
 ```
 
+The direct package/member form requires a `.wacz` filename for the package. For
+other input names or URLs, pass the package itself and keep `source_uri` in the
+selection CSV.
+
+WACZ files from stdin and other nonseekable streams are copied in full to a
+temporary file before reading, even with `--limit` or `--dry-run`. Seekable inputs
+are read in place. Allow disk space for the temporary copy when needed.
+
 ## Reading the run summary
 
 Every run ends with a summary line, a table of every record read, and, when something was left out, a warning on stderr. This is a Common Crawl `crawldiagnostics/` file:
@@ -419,11 +427,11 @@ The last four columns are what make a row re-fetchable on its own, and they are 
 
 | Column                                      | Meaning                                                                                                                                                                               |
 |---------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `warc_filename`                             | What the WARC **calls itself** (the `warcinfo` record's `WARC-Filename`), falling back to the input's basename. A label — for Common Crawl it is a bare basename, not a fetchable path. |
-| `source_uri`                                | Where warc2zip **read the file from** — the `input_file` argument, verbatim. **This is the fetch target.**                                                                            |
+| `warc_filename`                             | What the WARC **calls itself** (the `warcinfo` record's `WARC-Filename`), falling back to the WARC's basename. A label — for Common Crawl it is a bare basename, not a fetchable path. |
+| `source_uri`                                | Where warc2zip **read the file from** — the `input_file` argument for WARC/ARC. For WACZ, it includes the WARC member path, e.g. `collection.wacz/archive/data.warc.gz`.                                                                            |
 | `warc_record_offset` / `warc_record_length` | Byte range of the record. The same triple a CDX index carries.                                                                                                                        |
 
-The offsets are positions in the file named by `source_uri` — that is the only file they are guaranteed to address. `warc_filename` may name a *different* file: a derived WARC (an extract, or the output of `tools/warc_limit.py`) copies the original `warcinfo` record, so it keeps advertising the original WARC's name while its byte offsets refer to the derived file. Use `source_uri` to fetch, `warc_filename` to say where the records originated. See [Building and downloading a subset](#building-and-downloading-a-subset).
+The offsets are positions in the file named by `source_uri` — that is the only file they are guaranteed to address. For WACZ, they refer to the WARC member, not the outer package. `warc_filename` may name a *different* file: a derived WARC (an extract, or the output of `tools/warc_limit.py`) copies the original `warcinfo` record, so it keeps advertising the original WARC's name while its byte offsets refer to the derived file. Use `source_uri` to locate the source, `warc_filename` to say where the records originated. See [Building and downloading a subset](#building-and-downloading-a-subset).
 
 ### warcinfo.csv
 
@@ -444,7 +452,7 @@ Crawl-level provenance, with the record body flattened the same way as `metadata
 
 `warcinfo.warc` and `warcinfo.warc-fields` hold the same record as raw wire bytes.
 
-`source_uri` is the input this zip was converted from. It is also a column on every `manifest.csv` row; the copy here is the crawl-level one, written even when the WARC carries no `warcinfo` record at all, so the provenance is never lost.
+`source_uri` is the input this zip was converted from, including the WARC member path for WACZ input. It is also a column on every `manifest.csv` row; the copy here is the crawl-level one, written even when the WARC carries no `warcinfo` record at all, so the provenance is never lost.
 
 Both `source_uri` and the `warc_record_*` fields are pseudo-headers — computed while streaming, not read off the wire. A real warcinfo header named `Source-URI` would normalize to the same name; none exists in practice, but the collision is worth knowing about, same as for `status_code`.
 
@@ -452,7 +460,10 @@ Both `source_uri` and the `warc_record_*` fields are pseudo-headers — computed
 
 ## Building and downloading a subset
 
-`warc_filename` + `warc_record_offset` + `warc_record_length` make every `manifest.csv` row enough to fetch that capture again on its own. Each record is its own gzip member, so those bytes are a standalone WARC — one HTTP range request per record, no reprocessing of the source file.
+`source_uri` + `warc_record_offset` + `warc_record_length` make every `manifest.csv` row enough to fetch that capture again on its own. For record-compressed WARCs, each record is its own gzip member, so those bytes are a standalone WARC — one HTTP range request per record, no reprocessing of the source file.
+
+For WACZ, the offsets address the WARC inside the package and cannot be used as
+HTTP byte ranges on the WACZ itself. Use `--select` to read the selected captures.
 
 The intended workflow is: convert once with `--metadata-only` (a few tens of KB instead of gigabytes), filter the CSV however you like, then convert the same WARC again with `--select` to get a zip with only the captures you kept.
 
@@ -499,7 +510,7 @@ warc2zip 'https://data.commoncrawl.org/crawl-data/.../CC-MAIN-....warc.gz' --sel
 The zip has the usual layout with only the listed captures, each one complete: payload, response, request and metadata records, plus the WARC's `warcinfo`. The WARC is read in full again, as for `--metadata-only`. Rows are matched by `warc_record_offset` (checked against `warc_record_id` when the row has one), so a `manifest.csv` from a selected zip works with `--select` too.
 
 > [!TIP]
-> Select from the same WARC the manifest came from. It does not have to be at the same location: a local copy of an `s3://` file works, because rows are matched by file name. Rows that name another WARC are reported and skipped; run once per WARC for a subset that spans several.
+> Select from the same WARC or WACZ the manifest came from. It does not have to be at the same location: a local copy of an `s3://` file works, because rows are matched by file name. Rows that name another input file are reported and skipped; run once per input file for a subset that spans several.
 
 Offsets stay valid under `--limit`: limiting only stops the read early, it never rewrites them.
 
