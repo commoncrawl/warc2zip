@@ -182,16 +182,17 @@ def test_duplicate_selection_rows_select_once(warc_path, tmp_path, capsys, alias
     assert len(manifest(tmp_path / "selected_001.zip")) == 1
 
 
-@pytest.mark.parametrize("member_exists", [False, True])
-def test_unmatched_selection_reports_one_warning(warc_path, tmp_path, capsys, member_exists):
+@pytest.mark.parametrize(("member_exists", "member_only"), [(False, False), (True, False), (True, True)])
+def test_unmatched_selection_reports_one_warning(warc_path, tmp_path, capsys, member_exists, member_only):
     source = make_wacz(tmp_path / "input.wacz", warc_path)
     selection = tmp_path / "select.csv"
     member = "archive/0/test.warc" if member_exists else "missing.warc"
     selection.write_text(f"source_uri,warc_record_offset\n{source}/{member},99999999\n", encoding="utf-8")
-    assert main(str(source), str(tmp_path / "out.zip"), select=str(selection)) == 1
+    target = f"{source}/{member}" if member_only else str(source)
+    assert main(target, str(tmp_path / "out.zip"), select=str(selection)) == 1
     warnings = capsys.readouterr().err
     assert warnings.count("warning:") == 1
-    assert "match no capture" in warnings
+    assert f"match no capture in {target}" in warnings
 
 
 @pytest.mark.parametrize("kind", ["warc", "wacz"])
@@ -406,7 +407,10 @@ def test_merged_selection_ignores_other_inputs(warc_path, tmp_path, capsys, memb
     messages = capsys.readouterr().err
     assert "match no capture" not in messages
     assert messages.count("note:") == 1
-    assert f"note: {len(foreign)} row(s) name another WARC and were not selected" in messages
+    assert f"note: {len(foreign)} row(s) name another WARC or WACZ and were not selected" in messages
+    assert f"{other.name}: 3" in messages
+    if member_only:
+        assert "archive/0/test.warc: 3" in messages
     assert len(manifest(tmp_path / ("selected.zip" if member_only else "selected_001.zip"))) == 1
     if not member_only:
         assert manifest(tmp_path / "selected_000.zip") == []

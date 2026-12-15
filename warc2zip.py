@@ -1266,7 +1266,7 @@ def convert_wacz(archive, input_file, output_path=None, *, dry_run=False, limit=
             matches = [name for package, name in package_paths
                        if row_names_input(replace(row, source_uri=package, warc_filename=""), input_file, "")]
             if not matches:
-                foreign[foreign_name] += 1
+                foreign[input_basename(package_paths[-1][0])] += 1
                 continue  # Another package, just as standalone WARC selection ignores other files.
             member_name = next((name for name in matches if name in member_paths), matches[-1])
         if member_name is None and row.source_uri:
@@ -1278,13 +1278,14 @@ def convert_wacz(archive, input_file, output_path=None, *, dry_run=False, limit=
             matches = [name for name in member_paths if member_path.endswith("/" + name)]
             if matches:
                 # Extensionless packages and stdin also produce package/member source paths.
+                package = member_path.removesuffix("/" + max(matches, key=len))
                 matches = [name for name in matches
                            if row.source_uri.startswith("-/") or row_names_input(
                                replace(row, source_uri=source_path.rsplit(
                                    "/" + (quote(name, safe="/") if is_uri else name), 1)[0], warc_filename=""),
                                input_file, "")]
                 if not matches:
-                    foreign[foreign_name] += 1
+                    foreign[input_basename(package)] += 1
                     continue
             member_name = matches[0] if len(matches) == 1 else None
         if member_name is None and (row.source_uri or row.warc_filename):
@@ -1315,12 +1316,12 @@ def convert_wacz(archive, input_file, output_path=None, *, dry_run=False, limit=
                 return 2
             member_name = members[0].filename
         if warc_member is not None and member_name != warc_member:
-            foreign[foreign_name] += 1
+            foreign[member_name] += 1
             continue
         # Names have been resolved. Use the normal WARC matcher inside the converter.
         unique_rows.setdefault((member_name, row.offset), replace(
             row, source_uri=wacz_member_source(input_file, member_name)))
-    report_foreign_rows(foreign)
+    report_foreign_rows(foreign, "WARC or WACZ")
     selection = list(unique_rows.values())
     handled_lines = set()
     warc_index = 0
@@ -1363,12 +1364,13 @@ def convert_wacz(archive, input_file, output_path=None, *, dry_run=False, limit=
         print(f"Created {other_path}: {len(other_members)} non-WARC entry/entries")
     if select and not dry_run:
         # A member may select nothing. Report missing rows across the whole WACZ instead.
+        target = wacz_member_source(input_file, warc_member) if warc_member else input_file
         unmatched = sum(row.line not in handled_lines for row in selection)
         if unmatched:
-            print(f"warning: {unmatched} row(s) of {select} match no capture in {input_file}", file=sys.stderr)
+            print(f"warning: {unmatched} row(s) of {select} match no capture in {target}", file=sys.stderr)
             failures += unmatched
         elif not handled_lines and not failures:
-            print(f"warning: {select} selected nothing from {input_file}", file=sys.stderr)
+            print(f"warning: {select} selected nothing from {target}", file=sys.stderr)
             failures = 1
     return failures
 
@@ -1886,11 +1888,11 @@ def selected_offsets(rows, input_file, input_warc_filename):
     return wanted
 
 
-def report_foreign_rows(foreign):
+def report_foreign_rows(foreign, kind="WARC"):
     """Use the same selection note for standalone WARCs and WACZ packages."""
     if foreign:
         names = ", ".join(f"{name}: {n}" for name, n in foreign.most_common())
-        print(f"note: {sum(foreign.values())} row(s) name another WARC and were not selected ({names})",
+        print(f"note: {sum(foreign.values())} row(s) name another {kind} and were not selected ({names})",
               file=sys.stderr)
 
 
@@ -2018,24 +2020,25 @@ def cli():
 
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true",
-                        help=f"Skip processing, just print summary. Scans at most {DRY_RUN_MAX} capture records.")
+                        help=f"Print a summary without writing output. Scans at most {DRY_RUN_MAX} capture records "
+                        "per WARC or ARC.")
     mode.add_argument(
         "--metadata-only",
         action="store_true",
         help="Write every CSV, manifest and sidecar but no payload files. The WARC is still "
-        "streamed in full, so this saves output size, not transfer (use --limit for that).",
+        "streamed in full unless you set --limit. Supporting WACZ files are kept in full.",
     )
     parser.add_argument(
         "--select",
         metavar="CSV",
         default=None,
         help="Convert only the captures listed in this manifest.csv (from an earlier run on the same archive, "
-        "filtered however you like; '-' for stdin), each with its request and metadata records. The WARC "
-        "is still read in full.",
+        "filtered however you like), each with its request and metadata records. Use '-' for stdin. "
+        "Each WARC is still read in full. For multiple WARCs in a WACZ, keep source_uri in the CSV.",
     )
     parser.add_argument(
         "--limit",
-        help="Limit to N capture records, with their full set of associated request/metadata records",
+        help="Limit to N capture records per WARC or ARC, with their associated request/metadata records",
         type=int,
         default=None,
     )
@@ -2061,7 +2064,7 @@ def cli():
         if args.dry_run:
             parser.error("--dry-run does not apply to --select")
         if args.select == "-" and args.input_file == "-":
-            parser.error("the WARC and the --select CSV cannot both be stdin")
+            parser.error("the input archive and the --select CSV cannot both be stdin")
 
     # An `aws login` profile without awscrt (always the case on Windows ARM64) fails here, before
     # main() creates any output, rather than on the first S3 read.

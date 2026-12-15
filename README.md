@@ -71,8 +71,8 @@ warc2zip s3://commoncrawl/crawl-data/.../CC-MAIN-....warc.gz --profile myprofile
 |---------------------------|----------------------------------------------------------------------------------------|-----------------------------------------|
 | `input_file`              | Path or URI to a WARC, ARC, or WACZ file (local, `s3://`, `http(s)://`, or `ia://<item>/<file>`). WARC and ARC can be gzip-compressed. Use `-` for stdin (positional, required) |                                         |
 | `--output`                | Path to the output zip file                                                            | `{basename}_{hex}.zip` in the current directory, same hex and `_partial` rule as the root directory inside |
-| `--dry-run`               | Print summary without creating output. The scan always stops after at most 10 capture records, so it never streams the whole file; a lower `--limit` is respected |                                         |
-| `--limit <N>`             | Limit to N capture records, with their full set of associated request/metadata records | No limit, all records are processed     |
+| `--dry-run`               | Print summary without creating output. Scans at most 10 capture records per WARC or ARC and respects a lower `--limit` |                                         |
+| `--limit <N>`             | Limit to N capture records per WARC or ARC, with their full set of associated request/metadata records | No limit, all records are processed     |
 | `--format {flat,sidecar}` | Output format (see [Output Formats](#output-formats) below)                            | `flat`                                  |
 | `--profile <name>`        | AWS profile for S3 access (s3:// inputs only)                                          | Default AWS credential chain            |
 | `--metadata-only`         | Write every CSV, manifest and sidecar but no payload files                             | Off, payloads are written               |
@@ -465,7 +465,7 @@ Both `source_uri` and the `warc_record_*` fields are pseudo-headers — computed
 For WACZ, the offsets address the WARC inside the package and cannot be used as
 HTTP byte ranges on the WACZ itself. Use `--select` to read the selected captures.
 
-The intended workflow is: convert once with `--metadata-only` (a few tens of KB instead of gigabytes), filter the CSV however you like, then convert the same WARC again with `--select` to get a zip with only the captures you kept.
+The intended workflow is: convert once with `--metadata-only` (a few tens of KB instead of gigabytes), filter the CSV however you like, then convert the same archive again with `--select` to get only the captures you kept.
 
 ### Get metadata only — no payloads
 ```bash
