@@ -119,7 +119,7 @@ class _IAHandler(BaseHTTPRequestHandler):
         self.state.hits.append(SimpleNamespace(path=path, headers=dict(self.headers)))
         if path.startswith("/download/"):
             self.send_response(302)
-            self.send_header("Location", f"{self.state.data_node}/items/{path[len('/download/'):]}")
+            self.send_header("Location", f"{self.state.data_node}/items/{path[len('/download/') :]}")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return

@@ -240,7 +240,9 @@ def test_cli_explains_a_refused_ia_item(ia_server, warc_path, tmp_path, monkeypa
 def test_permission_message_names_the_credentials_it_used(tmp_path):
     anonymous = format_ia_permission_error("ia://item/x.warc.gz", load_ia_credentials(str(tmp_path / "none.ini")))
     assert "anonymous" in anonymous and "no ia.ini" in anonymous
-    logged_in = format_ia_permission_error("ia://item/x.warc.gz", load_ia_credentials(str(write_ini(tmp_path / "ia.ini"))))
+    logged_in = format_ia_permission_error(
+        "ia://item/x.warc.gz", load_ia_credentials(str(write_ini(tmp_path / "ia.ini")))
+    )
     assert "were refused" in logged_in and str(tmp_path / "ia.ini") in logged_in
     assert "https://archive.org/download/item/x.warc.gz" in logged_in
 

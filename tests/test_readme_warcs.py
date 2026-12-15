@@ -82,19 +82,22 @@ EXAMPLES = [
     ),
     Example(
         "cc-main-warc",
-        CC + "crawl-data/CC-MAIN-2026-34/segments/1786091384908.68/warc/CC-MAIN-20260807101845-20260807131845-00000.warc.gz",
+        CC
+        + "crawl-data/CC-MAIN-2026-34/segments/1786091384908.68/warc/CC-MAIN-20260807101845-20260807131845-00000.warc.gz",
         "Common Crawl Nutch, main WARC",
         "~1 GB",
     ),
     Example(
         "cc-main-crawldiagnostics",
-        CC + "crawl-data/CC-MAIN-2026-34/segments/1786091384908.68/crawldiagnostics/CC-MAIN-20260807101845-20260807131845-00000.warc.gz",
+        CC
+        + "crawl-data/CC-MAIN-2026-34/segments/1786091384908.68/crawldiagnostics/CC-MAIN-20260807101845-20260807131845-00000.warc.gz",
         "Common Crawl Nutch, crawldiagnostics (revisit records)",
         "~1 GB",
     ),
     Example(
         "cc-main-robotstxt",
-        CC + "crawl-data/CC-MAIN-2026-34/segments/1786091384908.68/robotstxt/CC-MAIN-20260807101845-20260807131845-00000.warc.gz",
+        CC
+        + "crawl-data/CC-MAIN-2026-34/segments/1786091384908.68/robotstxt/CC-MAIN-20260807101845-20260807131845-00000.warc.gz",
         "Common Crawl Nutch, robotstxt (no metadata records)",
         "~1 GB",
     ),
@@ -118,34 +121,39 @@ EXAMPLES = [
     ),
     Example(
         "eot2024-browsertrix-pages",
-        EOT + "EOT-2024/segments/WR-000/warc/EOT24WR-0015_20250114215650265-8c53efcc-e2d-0_eot-http-energy-gov-eere-office-energy-efficiency-renewable-energy-manual-20250114215335-8c53efcc-e2d-20250114215647018-0.warc.gz",
+        EOT
+        + "EOT-2024/segments/WR-000/warc/EOT24WR-0015_20250114215650265-8c53efcc-e2d-0_eot-http-energy-gov-eere-office-energy-efficiency-renewable-energy-manual-20250114215335-8c53efcc-e2d-20250114215647018-0.warc.gz",
         "Browsertrix, pages",
         "small",
         captures=3,
     ),
     Example(
         "eot2024-browsertrix-screenshots",
-        EOT + "EOT-2024/segments/WR-000/warc/EOT24WR-0015_20250114215650265-8c53efcc-e2d-0_eot-http-energy-gov-eere-office-energy-efficiency-renewable-energy-manual-20250114215335-8c53efcc-e2d-screenshots-20250114215649547.warc.gz",
+        EOT
+        + "EOT-2024/segments/WR-000/warc/EOT24WR-0015_20250114215650265-8c53efcc-e2d-0_eot-http-energy-gov-eere-office-energy-efficiency-renewable-energy-manual-20250114215335-8c53efcc-e2d-screenshots-20250114215649547.warc.gz",
         "Browsertrix, screenshots (resource records only)",
         "small",
         captures=0,
     ),
     Example(
         "eot2024-browsertrix-text",
-        EOT + "EOT-2024/segments/WR-000/warc/EOT24WR-0015_20250114215650265-8c53efcc-e2d-0_eot-http-energy-gov-eere-office-energy-efficiency-renewable-energy-manual-20250114215335-8c53efcc-e2d-text-20250114215649747.warc.gz",
+        EOT
+        + "EOT-2024/segments/WR-000/warc/EOT24WR-0015_20250114215650265-8c53efcc-e2d-0_eot-http-energy-gov-eere-office-energy-efficiency-renewable-energy-manual-20250114215335-8c53efcc-e2d-text-20250114215649747.warc.gz",
         "Browsertrix, extracted text (resource records only)",
         "small",
         captures=0,
     ),
     Example(
         "eot2024-archiveteam-megawarc",
-        EOT + "EOT-2024/segments/AT-000/warc/archiveteam_usgovernment_20250131232111_96ad506d_usgovernment_20250131232111_96ad506d.1738361595.megawarc.warc.gz",
+        EOT
+        + "EOT-2024/segments/AT-000/warc/archiveteam_usgovernment_20250131232111_96ad506d_usgovernment_20250131232111_96ad506d.1738361595.megawarc.warc.gz",
         "ArchiveTeam megawarc (several concatenated WARCs, 4 warcinfo records)",
         "10 GB",
     ),
     Example(
         "eot2004-heritrix-arc",
-        EOT + "EOT-2004/segments/NARA-000/warc/NARA-PEOT-2004-20041014205819-00000-crawling009-c_NARA-PEOT-2004-20041014205819-00000-crawling009.archive.org.arc.gz",
+        EOT
+        + "EOT-2004/segments/NARA-000/warc/NARA-PEOT-2004-20041014205819-00000-crawling009-c_NARA-PEOT-2004-20041014205819-00000-crawling009.archive.org.arc.gz",
         "Heritrix ARC/1.1 with dns: records",
         "~100 MB",
     ),
@@ -179,7 +187,9 @@ def check_output(example, proc, output, captures, exact=True):
     column agrees with the members: every response row names a payload file, no revisit row does.
     The manifest is the CSV-only user's index into the zip, so that agreement is the one property
     worth checking on every producer's output."""
-    context = f"{example.name} ({example.producer}, {example.size})\n--- stdout\n{proc.stdout}\n--- stderr\n{proc.stderr}"
+    context = (
+        f"{example.name} ({example.producer}, {example.size})\n--- stdout\n{proc.stdout}\n--- stderr\n{proc.stderr}"
+    )
     assert proc.returncode == 0, f"exit {proc.returncode}: {context}"
     assert output.exists(), f"no output zip: {context}"
     assert output.stat().st_size > 0, f"empty zip: {context}"

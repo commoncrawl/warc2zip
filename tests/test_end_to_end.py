@@ -39,6 +39,7 @@ EXPECTED_CSVS = {
     "warcinfo_multi.csv",
 }
 
+
 def csv_members(zf):
     return [n for n in zf.namelist() if n.endswith(".csv")]
 
@@ -386,7 +387,15 @@ def test_record_type_summary_is_aligned_and_flags_unextracted_types():
     from collections import Counter
 
     counts = Counter(
-        {"response": 3639, "request": 3789, "metadata": 3789, "revisit": 150, "warcinfo": 1, "resource": 12, "conversion": 0}
+        {
+            "response": 3639,
+            "request": 3789,
+            "metadata": 3789,
+            "revisit": 150,
+            "warcinfo": 1,
+            "resource": 12,
+            "conversion": 0,
+        }
     )
     assert format_record_type_summary(counts) == (
         "Record types:\n"
@@ -423,7 +432,9 @@ def append_revisit_capture(warc_path):
         revisit = writer.create_warc_record(
             uri,
             "revisit",
-            http_headers=StatusAndHeaders("304 Not Modified", [("ETag", '"3820"'), ("Content-Length", "0")], protocol="HTTP/1.1"),
+            http_headers=StatusAndHeaders(
+                "304 Not Modified", [("ETag", '"3820"'), ("Content-Length", "0")], protocol="HTTP/1.1"
+            ),
             warc_headers_dict={
                 "WARC-Profile": "http://netpreserve.org/warc/1.1/revisit/server-not-modified",
                 "WARC-Refers-To": request.rec_headers.get_header("WARC-Record-ID"),

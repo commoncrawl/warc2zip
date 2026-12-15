@@ -60,8 +60,10 @@ def test_output_names_and_ancillary_contents(warc_path, tmp_path, count):
 @pytest.mark.parametrize("metadata_only", [False, True])
 def test_options_and_member_provenance(warc_path, tmp_path, output_format, metadata_only):
     source = make_wacz(tmp_path / "input.wacz", warc_path)
-    assert main(str(source), str(tmp_path / "out.zip"), limit=1,
-                output_format=output_format, metadata_only=metadata_only) == 0
+    assert (
+        main(str(source), str(tmp_path / "out.zip"), limit=1, output_format=output_format, metadata_only=metadata_only)
+        == 0
+    )
     for index in range(2):
         output = tmp_path / f"out_{index:03d}.zip"
         rows = manifest(output)
@@ -260,8 +262,10 @@ def test_short_reads_detect_signature_and_seekable_input_avoids_spooling(warc_pa
     monkeypatch.setattr(warc2zip, "fsspec_open", lambda *a, **kw: stream)
     monkeypatch.setattr(warc2zip, "get_file_size", lambda _: None)
     if seekable:
+
         def no_spool():
             pytest.fail("Seekable WACZ must not be copied to a temporary file")
+
         monkeypatch.setattr(warc2zip.tempfile, "TemporaryFile", no_spool)
     assert main("extensionless", str(tmp_path / "out.zip"), dry_run=True, limit=1) == 0
     assert not list(tmp_path.glob("*.zip"))
@@ -292,12 +296,12 @@ def test_zip64_metadata_is_regenerated_without_mutating_source(warc_path, tmp_pa
         assert b"\xfe\xca\x03\x00abc" in info.extra
         offset = info.header_offset
         name_size, extra_size = struct.unpack_from("<HH", data, offset + 26)
-        extra = data[offset + 30 + name_size:offset + 30 + name_size + extra_size]
+        extra = data[offset + 30 + name_size : offset + 30 + name_size + extra_size]
         tags = []
         while extra:
             tag, size = struct.unpack_from("<HH", extra)
             tags.append(tag)
-            extra = extra[4 + size:]
+            extra = extra[4 + size :]
         assert tags.count(1) == 1
 
 
@@ -330,8 +334,9 @@ def test_member_selection_with_warc_filename_only(warc_path, tmp_path, capsys, s
     assert main(str(source), str(tmp_path / "full.zip")) == 0
     row = manifest(tmp_path / "full_001.zip")[0]
     selection = tmp_path / "select.csv"
-    selection.write_text(f"warc_filename,warc_record_offset\n{row['warc_filename']},{row['warc_record_offset']}\n",
-                         encoding="utf-8")
+    selection.write_text(
+        f"warc_filename,warc_record_offset\n{row['warc_filename']},{row['warc_record_offset']}\n", encoding="utf-8"
+    )
     capsys.readouterr()
     result = main(str(source), str(tmp_path / "selected.zip"), select=str(selection))
     if shared_name:
@@ -351,12 +356,19 @@ def test_missing_member_path_does_not_create_outputs(warc_path, tmp_path, capsys
     assert not list(tmp_path.glob("*.zip"))
 
 
-@pytest.mark.parametrize(("source", "package", "member"), [
-    ("https://example.com/input.wacz/archive/test.warc.gz?token=abc", "https://example.com/input.wacz?token=abc", "archive/test.warc.gz"),
-    (r"C:\archives\input.WACZ\archive\test.warc.gz", r"C:\archives\input.WACZ", "archive/test.warc.gz"),
-    ("s3://bucket/input.wacz/archive/test.warc.gz", "s3://bucket/input.wacz", "archive/test.warc.gz"),
-    ("https://example.com/download?name=input.wacz", "https://example.com/download?name=input.wacz", None),
-])
+@pytest.mark.parametrize(
+    ("source", "package", "member"),
+    [
+        (
+            "https://example.com/input.wacz/archive/test.warc.gz?token=abc",
+            "https://example.com/input.wacz?token=abc",
+            "archive/test.warc.gz",
+        ),
+        (r"C:\archives\input.WACZ\archive\test.warc.gz", r"C:\archives\input.WACZ", "archive/test.warc.gz"),
+        ("s3://bucket/input.wacz/archive/test.warc.gz", "s3://bucket/input.wacz", "archive/test.warc.gz"),
+        ("https://example.com/download?name=input.wacz", "https://example.com/download?name=input.wacz", None),
+    ],
+)
 def test_member_input_paths(source, package, member):
     from warc2zip import wacz_input_paths
 
@@ -389,8 +401,10 @@ def test_merged_selection_ignores_other_inputs(warc_path, tmp_path, capsys, memb
     rows = manifest(tmp_path / "full_001.zip")[:1]
     # Other packages can contain the same member paths, offsets and record IDs.
     other = tmp_path / ("other" if extensionless else "other.wacz")
-    foreign = [dict(row, source_uri=row["source_uri"].replace(str(source) + "/", str(other) + "/"))
-               for row in manifest(tmp_path / "full_001.zip")]
+    foreign = [
+        dict(row, source_uri=row["source_uri"].replace(str(source) + "/", str(other) + "/"))
+        for row in manifest(tmp_path / "full_001.zip")
+    ]
     foreign += [dict(rows[0], source_uri="other.warc.gz", warc_filename="other.warc.gz")]
     foreign += [dict(rows[0], source_uri="", warc_filename="unrelated.warc.gz")]
     foreign += [dict(rows[0], source_uri="another.warc.gz", warc_filename="")]
@@ -511,7 +525,9 @@ def test_no_candidate_opens_preserves_original_access_error(tmp_path, monkeypatc
     assert calls == [input_path, "s3://bucket/folder.wacz/input.wacz", "s3://bucket/folder.wacz"]
 
 
-@pytest.mark.parametrize("case", ["duplicate", "unreached_limit", "reached_limit", "source_name", "header_name", "wrong_id", "foreign"])
+@pytest.mark.parametrize(
+    "case", ["duplicate", "unreached_limit", "reached_limit", "source_name", "header_name", "wrong_id", "foreign"]
+)
 def test_selection_matches_standalone_warc_behavior(warc_path, tmp_path, capsys, case):
     from warc2zip import input_basename
 
@@ -542,7 +558,9 @@ def test_selection_matches_standalone_warc_behavior(warc_path, tmp_path, capsys,
             writer.writerows(rows)
         capsys.readouterr()
         output = tmp_path / f"{label}-selected.zip"
-        assert main(str(source), str(output), select=str(selection), **options) == int(case in ("unreached_limit", "wrong_id", "foreign"))
+        assert main(str(source), str(output), select=str(selection), **options) == int(
+            case in ("unreached_limit", "wrong_id", "foreign")
+        )
         assert len(manifest(output)) == (0 if case in ("wrong_id", "foreign") else 1)
         messages = capsys.readouterr().err
         assert ("match no capture" in messages) == (case == "unreached_limit")

@@ -72,8 +72,13 @@ def test_only_the_selected_captures_each_one_complete(warc_path, full_zip, tmp_p
 
     assert status == 0
     assert [without_filename(r) for r in manifest_rows(out)] == [without_filename(r) for r in kept]
-    for name in ("response_warc_headers.csv", "response_http_headers.csv", "request_warc_headers.csv",
-                 "request_http_headers.csv", "metadata.csv"):
+    for name in (
+        "response_warc_headers.csv",
+        "response_http_headers.csv",
+        "request_warc_headers.csv",
+        "request_http_headers.csv",
+        "metadata.csv",
+    ):
         full = keyed_by_record_id(full_zip, name)
         assert keyed_by_record_id(out, name) == {r["warc_record_id"]: full[r["warc_record_id"]] for r in kept}, name
     assert zip_csv(out, "warcinfo.csv") == zip_csv(full_zip, "warcinfo.csv")
