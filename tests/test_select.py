@@ -30,7 +30,7 @@ def without_filename(row):
 
 def keyed_by_record_id(zip_path, name):
     """A header CSV's (header_name, header_value) rows per capture, keyed by the capture's
-    WARC-Record-ID rather than its filename, which a selected zip numbers afresh."""
+    WARC-Record-ID so headers can be compared across conversions."""
     ids = {r["filename"]: r["warc_record_id"] for r in manifest_rows(zip_path)}
     rows = {}
     for filename, header_name, header_value in zip_csv(zip_path, name)[1:]:
@@ -71,7 +71,7 @@ def test_only_the_selected_captures_each_one_complete(warc_path, full_zip, tmp_p
     status, out = select(warc_path, kept, tmp_path)
 
     assert status == 0
-    assert [without_filename(r) for r in manifest_rows(out)] == [without_filename(r) for r in kept]
+    assert manifest_rows(out) == kept
     for name in ("response_warc_headers.csv", "response_http_headers.csv", "request_warc_headers.csv",
                  "request_http_headers.csv", "metadata.csv"):
         full = keyed_by_record_id(full_zip, name)
@@ -88,6 +88,25 @@ def test_payloads_are_the_selected_ones(warc_path, full_zip, tmp_path):
         full_payload = full.read(next(n for n in full.namelist() if n.endswith("/" + rows[1]["filename"])))
         payloads = [n for n in selected.namelist() if n.rsplit("/", 1)[-1][:1].isdigit()]
         assert [selected.read(n) for n in payloads] == [full_payload]
+
+
+@pytest.mark.parametrize("output_format", ["flat", "sidecar"])
+@pytest.mark.parametrize("metadata_only", [False, True])
+@pytest.mark.parametrize("offset_only", [False, True])
+def test_selection_preserves_filenames(warc_path, full_zip, tmp_path, output_format, metadata_only, offset_only):
+    expected = manifest_rows(full_zip)[1:]
+    selection = ([{"warc_record_offset": r["warc_record_offset"]} for r in reversed(expected)]
+                 if offset_only else [dict(r, filename="ignored.html") for r in reversed(expected)])
+    status, output = select(warc_path, selection, tmp_path, output_format=output_format,
+                            metadata_only=metadata_only, limit=1)
+    assert status == 0
+    assert manifest_rows(output) == expected[:1]
+    with zipfile.ZipFile(output) as archive:
+        names = [name.rsplit("/", 1)[-1] for name in archive.namelist()]
+        assert (expected[0]["filename"] in names) is not metadata_only
+        if output_format == "sidecar":
+            assert expected[0]["filename"] + ".response.warc" in names
+        assert not any(name.startswith("1000000.") for name in names)
 
 
 def test_the_selected_manifest_selects_again(warc_path, full_zip, tmp_path):
@@ -124,7 +143,7 @@ def test_arc_rows_are_selected_by_offset(arc_path, tmp_path):  # noqa: F811
     status, out = select(arc_path, [rows[1]], tmp_path)
 
     assert status == 0
-    assert [without_filename(r) for r in manifest_rows(out)] == [without_filename(rows[1])]
+    assert manifest_rows(out) == [rows[1]]
 
 
 def test_same_warc_under_another_path_is_selected(warc_path, full_zip, tmp_path):

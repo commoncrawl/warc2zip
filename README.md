@@ -512,6 +512,8 @@ For example to get all records with http response code `200` from the column `ht
 warc2zip 'https://data.commoncrawl.org/crawl-data/.../CC-MAIN-....warc.gz' --select subset.csv --output subset.zip
 ```
 
+Selected captures retain the same filenames they would have in a full conversion, so the numbering may have gaps.
+
 The zip has the usual layout with only the listed captures, each one complete: payload, response, request and metadata records, plus the WARC's `warcinfo`. The WARC is read in full again, as for `--metadata-only`. Rows are matched by `warc_record_offset` (checked against `warc_record_id` when the row has one), so a `manifest.csv` from a selected zip works with `--select` too.
 
 > [!TIP]
