@@ -941,6 +941,8 @@ def input_basename(input_file):
     if input_file == "-":
         return "stdin"
     parsed = urlparse(input_file)
+    if len(parsed.scheme) > 1 and parsed.fragment.startswith("/"):
+        return posixpath.basename(parsed.fragment)
     if parsed.scheme and parsed.netloc:
         return posixpath.basename(parsed.path.rstrip("/"))
     # A local path: os.path, so a Windows `C:\dir\x.warc.gz` (scheme "c", no netloc) splits on `\`.
@@ -1131,14 +1133,20 @@ def wacz_member_source(input_file, member):
     """Use an ordinary package/member path, keeping URL query parameters on the URL."""
     parsed = urlparse(input_file)
     if parsed.scheme and len(parsed.scheme) > 1:
+        if not input_file.lower().endswith(".wacz"):
+            return input_file.partition("#")[0] + "#/" + quote(member, safe="/")
         return parsed._replace(path=parsed.path.rstrip("/") + "/" + quote(member, safe="/")).geturl()
     return input_file.rstrip("/\\") + "/" + member
 
 
-def wacz_input_paths(input_file):
+def wacz_input_paths(input_file, *, include_file=False):
     """Possible package/member boundaries, without changing URL query parameters."""
     parsed = urlparse(input_file)
     is_uri = bool(parsed.scheme and len(parsed.scheme) > 1)
+    # An explicit fragment identifies the member without probing a URL inside the package.
+    if is_uri and parsed.fragment.startswith("/"):
+        yield input_file.partition("#")[0], unquote(parsed.fragment[1:])
+        return
     path = parsed.path if is_uri else input_file
     for match in re.finditer(r"(?i)\.wacz[/\\]", path):
         package, member = path[:match.end() - 1], path[match.end():]
@@ -1147,6 +1155,8 @@ def wacz_input_paths(input_file):
                 package = parsed._replace(path=package).geturl()
                 member = unquote(member)
             yield package, member.replace("\\", "/")
+    if include_file:
+        yield input_file, None
 
 
 def output_overwrites_input(input_file, outputs):
@@ -1166,8 +1176,8 @@ def output_overwrites_input(input_file, outputs):
 def main(input_file, output_path=None, dry_run=False, limit=None, output_format="flat", metadata_only=False,
          select=None, profile=None):
     """Read WARC/ARC input or pass embedded WARC streams from a WACZ to the same converter."""
-    # Prefer a real file over the package/member shorthand, for every backend.
-    candidates = [(input_file, None), *reversed(list(wacz_input_paths(input_file)))]
+    # Prefer a real file for ambiguous .wacz/ paths. An explicit #/ needs no fallback.
+    candidates = reversed(list(wacz_input_paths(input_file, include_file=True)))
     with ExitStack() as stack:
         original_error = None
         for path, warc_member in candidates:
@@ -1192,7 +1202,7 @@ def main(input_file, output_path=None, dry_run=False, limit=None, output_format=
             if not chunk:
                 break
             prefix.extend(chunk)
-        is_wacz = (input_basename(input_file).lower().endswith(".wacz")
+        is_wacz = (warc_member is not None or input_basename(input_file).lower().endswith(".wacz")
                    or bytes(prefix) in (b"PK\x03\x04", b"PK\x05\x06"))
         options = dict(dry_run=dry_run, limit=limit, output_format=output_format,
                        metadata_only=metadata_only, select=select)

@@ -352,6 +352,8 @@ def test_missing_member_path_does_not_create_outputs(warc_path, tmp_path, capsys
 
 
 @pytest.mark.parametrize(("source", "package", "member"), [
+    ("https://example.com/download#/archive/a.warc", "https://example.com/download", "archive/a.warc"),
+    ("s3://bucket/input#/archive/a.warc", "s3://bucket/input", "archive/a.warc"),
     ("https://example.com/input.wacz/archive/test.warc.gz?token=abc", "https://example.com/input.wacz?token=abc", "archive/test.warc.gz"),
     (r"C:\archives\input.WACZ\archive\test.warc.gz", r"C:\archives\input.WACZ", "archive/test.warc.gz"),
     ("s3://bucket/input.wacz/archive/test.warc.gz", "s3://bucket/input.wacz", "archive/test.warc.gz"),
@@ -559,8 +561,7 @@ def test_member_uri_escapes_special_characters(warc_path, tmp_path, monkeypatch,
         archive.writestr(member, warc_path.read_bytes())
 
     def open_input(path, *args, **kwargs):
-        if path != package:
-            raise FileNotFoundError(path)
+        assert path == package
         return io.BytesIO(source.read_bytes())
 
     monkeypatch.setattr(warc2zip, "fsspec_open", open_input)
@@ -568,9 +569,8 @@ def test_member_uri_escapes_special_characters(warc_path, tmp_path, monkeypatch,
     full = tmp_path / "full.zip"
     assert main(package, str(full)) == 0
     member_uri = manifest(full)[0]["source_uri"]
-    assert member_uri == f"https://example.com/{package_name}/archive/file%20%23%3F%25.warc.gz?token=abc"
-    if package_name.endswith(".wacz"):
-        assert main(member_uri, str(tmp_path / "selected.zip")) == 0
+    assert member_uri == f"{package}#/archive/file%20%23%3F%25.warc.gz"
+    assert main(member_uri, str(tmp_path / "selected.zip")) == 0
     selection = tmp_path / "select.csv"
     rows = manifest(full)[:1]
     with selection.open("w", encoding="utf-8", newline="") as stream:
