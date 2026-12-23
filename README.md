@@ -172,9 +172,8 @@ If your selection contains only offsets, you can name a single WARC in the input
 warc2zip collection.wacz/archive/data.warc.gz --select subset.csv --output subset.zip
 ```
 
-The direct package/member form requires a `.wacz` filename for the package. For
-other input names or URLs, pass the package itself and keep `source_uri` in the
-selection CSV.
+If the URL doesn't end in `.wacz`, add `#` before the slash that starts the WARC
+path. For example, append `#/archive/data.warc.gz` to the full URL, including any query string.
 
 WACZ files from stdin and other nonseekable streams are copied in full to a
 temporary file before reading, even with `--limit` or `--dry-run`. Seekable inputs
