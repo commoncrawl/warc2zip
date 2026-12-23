@@ -1133,7 +1133,8 @@ def wacz_member_source(input_file, member):
     """Use an ordinary package/member path, keeping URL query parameters on the URL."""
     parsed = urlparse(input_file)
     if parsed.scheme and len(parsed.scheme) > 1:
-        if not input_file.lower().endswith(".wacz"):
+        # Check the path itself: a query such as ?filename=x.wacz does not make it a .wacz path.
+        if parsed.query or parsed.fragment or not parsed.path.lower().endswith(".wacz"):
             return input_file.partition("#")[0] + "#/" + quote(member, safe="/")
         return parsed._replace(path=parsed.path.rstrip("/") + "/" + quote(member, safe="/")).geturl()
     return input_file.rstrip("/\\") + "/" + member

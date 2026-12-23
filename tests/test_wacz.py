@@ -550,11 +550,13 @@ def test_selection_matches_standalone_warc_behavior(warc_path, tmp_path, capsys,
         assert ("match no capture" in messages) == (case == "unreached_limit")
 
 
-@pytest.mark.parametrize("package_name", ["input.wacz", "input%20file"])
+@pytest.mark.parametrize("package_name", [
+    "input.wacz?token=abc", "input%20file?token=abc", "download?filename=input.wacz",
+])
 def test_member_uri_escapes_special_characters(warc_path, tmp_path, monkeypatch, package_name):
     import warc2zip
 
-    package = f"https://example.com/{package_name}?token=abc"
+    package = f"https://example.com/{package_name}"
     member = "archive/file #?%.warc.gz"
     source = tmp_path / "input.wacz"
     with zipfile.ZipFile(source, "w") as archive:
